@@ -1,0 +1,21 @@
+name: qiji-support
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: support_demo
+      POSTGRES_PASSWORD: support_demo
+      POSTGRES_DB: support_demo
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - support-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U support_demo -d support_demo"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  support-data:

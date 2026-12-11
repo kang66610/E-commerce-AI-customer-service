@@ -1,0 +1,157 @@
+<script setup lang="ts">
+import { computed, reactive, ref } from 'vue'
+import { api } from '../api'
+import { write } from '../session'
+import { dateTime, labels, messageFor, money, useListing, type Order, type Page, type Product, type Shipment } from '../workspace'
+
+type Buyer = { id: string; login_name: string; display_name: string }
+const listing = useListing<Order>('/admin/orders', { q: '', status: '' })
+const { filters, items, busy, error, nextCursor, trail } = listing
+const selection = ref<Order | 'new' | null>(null)
+const customers = ref<Buyer[]>([])
+const catalog = ref<Product[]>([])
+const loadingOptions = ref(false)
+const saving = ref(false)
+const saved = ref('')
+const formError = ref('')
+const confirmCancel = ref(false)
+const draft = reactive({ customer_id: '', items: [{ product_id: '', quantity: 1 }] })
+const ship = reactive({ carrier: '', tracking_no: '', status: 'pending', last_location: '', last_event_at: '', eta_at: '', delivered_at: '' })
+const total = computed(() => draft.items.reduce((sum, line) => sum + (catalog.value.find(row => row.id === line.product_id)?.price_cents ?? 0) * line.quantity, 0))
+
+async function loadOptions<T>(url: string) {
+  const results: T[] = []
+  let cursor: string | null = null
+  do {
+    const separator = url.includes('?') ? '&' : '?'
+    const page: Page<T> = await api(`${url}${separator}limit=100&cursor=${encodeURIComponent(cursor ?? '')}`)
+    results.push(...page.items)
+    cursor = page.next_cursor
+  } while (cursor)
+  return results
+}
+
+async function create() {
+  selection.value = 'new'
+  draft.customer_id = ''
+  draft.items = [{ product_id: '', quantity: 1 }]
+  saved.value = formError.value = ''
+  loadingOptions.value = true
+  try {
+    const [buyers, products] = await Promise.all([loadOptions<Buyer>('/admin/customers'), loadOptions<Product>('/admin/products?status=active')])
+    customers.value = buyers
+    catalog.value = products
+  } catch (reason) {
+    formError.value = messageFor(reason)
+  } finally { loadingOptions.value = false }
+}
+
+function localTime(value?: string | null) {
+  if (!value) return ''
+  const time = new Date(value)
+  return new Date(time.getTime() - time.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+}
+const toISO = (value: string) => value ? new Date(value).toISOString() : null
+
+function open(order: Order, clear = true) {
+  if (clear) saved.value = ''
+  formError.value = ''
+  confirmCancel.value = false
+  selection.value = order
+  const data = order.shipment
+  const defaultStatus = order.status === 'delivered' ? 'delivered' : order.status === 'shipped' ? 'in_transit' : 'pending'
+  Object.assign(ship, {
+    carrier: data?.carrier ?? '', tracking_no: data?.tracking_no ?? '', status: data?.status ?? defaultStatus,
+    last_location: data?.last_location ?? '', last_event_at: localTime(data?.last_event_at),
+    eta_at: localTime(data?.eta_at), delivered_at: localTime(data?.delivered_at),
+  })
+}
+
+async function saveOrder(action: 'create' | 'shipment' | 'cancel') {
+  const current = selection.value
+  if (!current || saving.value) return
+  saving.value = true
+  formError.value = ''
+  try {
+    let result: Order
+    if (action === 'create') {
+      result = await write<Order>('/admin/orders', 'POST', draft)
+    } else if (current !== 'new' && action === 'shipment') {
+      result = await write<Order>(`/admin/orders/${current.id}/shipment`, 'PUT', {
+        ...ship, last_location: ship.last_location.trim() || null, last_event_at: toISO(ship.last_event_at),
+        eta_at: ship.status === 'delivered' ? null : toISO(ship.eta_at),
+        delivered_at: ship.status === 'delivered' ? toISO(ship.delivered_at) : null,
+      })
+    } else if (current !== 'new' && action === 'cancel') {
+      result = await write<Order>(`/admin/orders/${current.id}`, 'PATCH', { status: 'cancelled' })
+    } else return
+    open(result, false)
+    saved.value = { create: '订单已创建。', shipment: '物流信息已更新。', cancel: '订单已取消。' }[action]
+    await listing.load()
+  } catch (reason) { formError.value = messageFor(reason) }
+  finally { saving.value = false }
+}
+
+function validShipStatus(status: Shipment['status'], order: Order) {
+  return order.status === 'delivered' ? status === 'delivered' : order.status !== 'shipped' || status !== 'pending'
+}
+const shipmentStatuses: Shipment['status'][] = ['pending', 'in_transit', 'delivered', 'exception']
+</script>
+
+<template>
+  <header class="page-heading"><div><h1>订单与物流</h1><p>查看订单明细、更新运单及处理待发货订单。</p></div><button :disabled="saving || loadingOptions" @click="create">＋ 新建订单</button></header>
+  <p v-if="saved" class="notice" role="status">{{ saved }}</p>
+  <div class="workspace-grid" :class="{ 'has-editor': selection }">
+    <section class="panel" aria-label="订单列表">
+      <form class="table-tools" @submit.prevent="listing.search">
+        <label class="search"><span class="sr-only">搜索订单</span><input v-model="filters.q" placeholder="搜索订单号或顾客" /></label>
+        <label><span class="sr-only">订单状态</span><select v-model="filters.status" @change="listing.search"><option value="">全部状态</option><option v-for="status in ['processing', 'shipped', 'delivered', 'cancelled']" :key="status" :value="status">{{ labels[status] }}</option></select></label>
+        <button class="button-secondary">搜索</button>
+      </form>
+      <p v-if="error" class="error panel-body" role="alert">{{ error }}</p>
+      <p v-else-if="busy" class="panel-body muted" role="status">正在加载订单…</p>
+      <p v-else-if="!items.length" class="panel-body muted">暂无匹配订单。</p>
+      <div v-else class="table-scroll"><table><thead><tr><th>订单</th><th>顾客</th><th class="numeric">金额</th><th>状态</th><th><span class="sr-only">操作</span></th></tr></thead><tbody>
+        <tr v-for="order in items" :key="order.id"><td><strong class="mono">{{ order.order_no }}</strong><small>{{ dateTime(order.placed_at) }}</small></td><td>{{ order.customer_name }}</td><td class="numeric">{{ money(order.total_cents) }}</td><td><span class="status" :data-state="order.status">{{ labels[order.status] }}</span></td><td><button class="button-text" :disabled="saving" :aria-label="`查看 ${order.order_no}`" @click="open(order)">查看</button></td></tr>
+      </tbody></table></div>
+      <div class="table-footer"><span>本页 {{ items.length }} 条</span><div v-if="trail.length > 1 || nextCursor"><button class="button-secondary" :disabled="trail.length < 2 || busy" @click="listing.previous">上一页</button> <button class="button-secondary" :disabled="!nextCursor || busy" @click="listing.next">下一页</button></div></div>
+    </section>
+    <section v-if="selection" class="panel editor" aria-label="订单详情">
+      <div class="panel-heading"><h2>{{ selection === 'new' ? '新建订单' : selection.order_no }}</h2><button class="button-text" :disabled="saving" @click="selection = null">关闭</button></div>
+      <p v-if="formError" class="error panel-body" role="alert">{{ formError }}</p>
+      <template v-if="selection === 'new'">
+        <p v-if="loadingOptions" class="panel-body muted" role="status">正在加载顾客与商品…</p>
+        <form v-else class="panel-body editor-form" @submit.prevent="saveOrder('create')">
+          <label>顾客<select v-model="draft.customer_id" required><option value="" disabled>选择顾客</option><option v-for="buyer in customers" :key="buyer.id" :value="buyer.id">{{ buyer.display_name }}（{{ buyer.login_name }}）</option></select></label>
+          <fieldset v-for="(line, index) in draft.items" :key="index" class="line-item"><legend>商品明细 {{ index + 1 }}</legend>
+            <label>商品<select v-model="line.product_id" required><option value="" disabled>选择商品</option><option v-for="product in catalog" :key="product.id" :value="product.id" :disabled="draft.items.some((other, pos) => pos !== index && other.product_id === product.id)">{{ product.name }} · {{ money(product.price_cents) }}</option></select></label>
+            <label>数量<input v-model.number="line.quantity" type="number" min="1" max="99" required /></label>
+            <button v-if="draft.items.length > 1" type="button" class="button-text" @click="draft.items.splice(index, 1)">移除</button>
+          </fieldset>
+          <button type="button" class="button-secondary" :disabled="draft.items.length >= 20" @click="draft.items.push({product_id: '', quantity: 1})">＋ 添加商品</button>
+          <p class="numeric">订单小计 <strong>{{ money(total) }}</strong></p>
+          <button :disabled="saving || !customers.length || !catalog.length">保存订单</button>
+        </form>
+      </template>
+      <template v-else>
+        <div class="panel-body order-details">
+          <div class="split-line"><span>{{ selection.customer_name }}</span><span class="status" :data-state="selection.status">{{ labels[selection.status] }}</span></div>
+          <p class="muted">下单时间 {{ dateTime(selection.placed_at) }}</p>
+          <ul><li v-for="item in selection.items" :key="item.sku"><span>{{ item.name }} ×{{ item.quantity }}</span><strong>{{ money(item.unit_price_cents * item.quantity) }}</strong></li></ul>
+          <p class="split-line"><span>合计</span><strong>{{ money(selection.total_cents) }}</strong></p>
+          <template v-if="selection.status === 'processing'"><button v-if="!confirmCancel" class="button-text danger" :disabled="saving" @click="confirmCancel = true">取消订单</button><div v-else class="actions"><button class="danger-button" :disabled="saving" @click="saveOrder('cancel')">确认取消订单</button><button class="button-secondary" @click="confirmCancel = false">保留订单</button></div></template>
+        </div>
+        <form v-if="selection.status !== 'cancelled'" class="panel-body editor-form logistics-form" @submit.prevent="saveOrder('shipment')">
+          <h3>物流信息</h3>
+          <div class="fields-row"><label>承运商<input v-model="ship.carrier" maxlength="100" required /></label><label>运单号<input v-model="ship.tracking_no" maxlength="60" required /></label></div>
+          <label>物流状态<select v-model="ship.status"><option v-for="status in shipmentStatuses.filter(value => validShipStatus(value, selection as Order))" :key="status" :value="status">{{ labels[status] }}</option></select></label>
+          <label>最新节点<input v-model="ship.last_location" maxlength="150" /></label>
+          <label>轨迹时间<input v-model="ship.last_event_at" type="datetime-local" /></label>
+          <label v-if="ship.status === 'delivered'">签收时间<input v-model="ship.delivered_at" type="datetime-local" required /></label>
+          <label v-else>预计送达<input v-model="ship.eta_at" type="datetime-local" /></label>
+          <button :disabled="saving">保存物流</button>
+        </form>
+      </template>
+    </section>
+  </div>
+</template>

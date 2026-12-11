@@ -1,0 +1,169 @@
+[
+  {
+    "id": "product-budget",
+    "message": "推荐一款 500 元以内的手表",
+    "expected": {
+      "intents": ["product"],
+      "order_no": null,
+      "policy_topic": null,
+      "missing_fields": [],
+      "evidence": [],
+      "action": "product_cards"
+    }
+  },
+  {
+    "id": "order-tracking",
+    "message": "ORD001 到哪了？",
+    "expected": {
+      "intents": ["order_tracking"],
+      "order_no": "ORD001",
+      "policy_topic": null,
+      "missing_fields": [],
+      "evidence": [],
+      "action": "tracking_card"
+    }
+  },
+  {
+    "id": "conditional-return",
+    "message": "如果 ORD001 还没到，我想退货",
+    "expected": {
+      "intents": ["order_tracking", "return_policy"],
+      "order_no": "ORD001",
+      "policy_topic": "return",
+      "missing_fields": [],
+      "evidence": ["return-policy"],
+      "action": "eligibility_and_confirm"
+    }
+  },
+  {
+    "id": "promotion-question",
+    "message": "有什么优惠？",
+    "expected": {
+      "intents": ["faq"],
+      "order_no": null,
+      "policy_topic": "promotion",
+      "missing_fields": [],
+      "evidence": ["member-offer"],
+      "action": "policy_text"
+    }
+  },
+  {
+    "id": "return-how-to",
+    "message": "如何退货",
+    "expected": {
+      "intents": ["faq"],
+      "order_no": null,
+      "policy_topic": "return",
+      "missing_fields": [],
+      "evidence": ["return-policy"],
+      "action": "policy_text"
+    }
+  },
+  {
+    "id": "return-request-without-order",
+    "message": "我要申请退货",
+    "expected": {
+      "intents": ["return_policy", "return_request"],
+      "order_no": null,
+      "policy_topic": "return",
+      "missing_fields": ["order_no"],
+      "evidence": [],
+      "action": "ask_order_no"
+    }
+  },
+  {
+    "id": "order-number-follow-up",
+    "message": "单号是 ORD003",
+    "context": {
+      "pending": {
+        "kind": "order_lookup",
+        "missing_fields": ["order_no"],
+        "tracking": true,
+        "return_check": false,
+        "return_request": false,
+        "prompt_turn_id": "00000000-0000-0000-0000-000000000001",
+        "expires_at": "2099-01-01T00:00:00+00:00"
+      }
+    },
+    "expected": {
+      "intents": ["order_tracking"],
+      "order_no": "ORD003",
+      "policy_topic": null,
+      "missing_fields": [],
+      "evidence": [],
+      "action": "tracking_card"
+    }
+  },
+  {
+    "id": "return-eligibility",
+    "message": "ORD003 能退吗？",
+    "expected": {
+      "intents": ["return_policy"],
+      "order_no": "ORD003",
+      "policy_topic": "return",
+      "missing_fields": [],
+      "evidence": ["return-policy"],
+      "action": "eligibility_answer"
+    }
+  },
+  {
+    "id": "ticket-status",
+    "message": "上一张工单怎么样了",
+    "expected": {
+      "intents": ["ticket_status"],
+      "order_no": null,
+      "policy_topic": null,
+      "missing_fields": [],
+      "evidence": [],
+      "action": "ticket_card"
+    }
+  },
+  {
+    "id": "human-handoff",
+    "message": "转人工",
+    "expected": {
+      "intents": ["human_handoff"],
+      "order_no": null,
+      "policy_topic": null,
+      "missing_fields": [],
+      "evidence": [],
+      "action": "ticket_proposal"
+    }
+  },
+  {
+    "id": "unknown-input",
+    "message": "你好",
+    "expected": {
+      "intents": ["unknown"],
+      "order_no": null,
+      "policy_topic": null,
+      "missing_fields": [],
+      "evidence": [],
+      "action": "menu"
+    }
+  },
+  {
+    "id": "tracking-without-order",
+    "message": "帮我查一下物流",
+    "expected": {
+      "intents": ["order_tracking"],
+      "order_no": null,
+      "policy_topic": null,
+      "missing_fields": ["order_no"],
+      "evidence": [],
+      "action": "ask_order_no"
+    }
+  },
+  {
+    "id": "mixed-intents",
+    "message": "推荐一款500元以内的手表，顺便查一下物流，有什么优惠？",
+    "expected": {
+      "intents": ["product", "order_tracking", "faq"],
+      "order_no": null,
+      "policy_topic": "promotion",
+      "missing_fields": ["order_no"],
+      "evidence": ["member-offer"],
+      "action": "product_tracking_policy"
+    }
+  }
+]
