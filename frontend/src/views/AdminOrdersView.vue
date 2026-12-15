@@ -15,6 +15,8 @@ const saving = ref(false)
 const saved = ref('')
 const formError = ref('')
 const confirmCancel = ref(false)
+const trackerId = ref('')
+const paymentReference = ref('')
 const draft = reactive({ customer_id: '', items: [{ product_id: '', quantity: 1 }] })
 const ship = reactive({ carrier: '', tracking_no: '', status: 'pending', last_location: '', last_event_at: '', eta_at: '', delivered_at: '' })
 const total = computed(() => draft.items.reduce((sum, line) => sum + (catalog.value.find(row => row.id === line.product_id)?.price_cents ?? 0) * line.quantity, 0))
@@ -58,6 +60,8 @@ function open(order: Order, clear = true) {
   formError.value = ''
   confirmCancel.value = false
   selection.value = order
+  trackerId.value = order.shipment?.tracker_id ?? ''
+  paymentReference.value = order.stripe_payment_id ?? ''
   const data = order.shipment
   const defaultStatus = order.status === 'delivered' ? 'delivered' : order.status === 'shipped' ? 'in_transit' : 'pending'
   Object.assign(ship, {
@@ -67,7 +71,7 @@ function open(order: Order, clear = true) {
   })
 }
 
-async function saveOrder(action: 'create' | 'shipment' | 'cancel') {
+async function saveOrder(action: 'create' | 'shipment' | 'cancel' | 'sync' | 'payment') {
   const current = selection.value
   if (!current || saving.value) return
   saving.value = true
@@ -84,9 +88,14 @@ async function saveOrder(action: 'create' | 'shipment' | 'cancel') {
       })
     } else if (current !== 'new' && action === 'cancel') {
       result = await write<Order>(`/admin/orders/${current.id}`, 'PATCH', { status: 'cancelled' })
+    } else if (current !== 'new' && action === 'sync') {
+      result = await write<Order>(`/admin/orders/${current.id}/shipment/sync`, 'POST', { tracker_id: trackerId.value.trim() || null })
+    } else if (current !== 'new' && action === 'payment') {
+      result = await write<Order>(`/admin/orders/${current.id}/payment`, 'POST', { payment_reference: paymentReference.value.trim() })
     } else return
     open(result, false)
-    saved.value = { create: '订单已创建。', shipment: '物流信息已更新。', cancel: '订单已取消。' }[action]
+    saved.value = { create: '订单已创建。', shipment: '物流信息已更新。', cancel: '订单已取消。',
+      sync: '承运商轨迹已同步。', payment: '订单支付凭证已核对。' }[action]
     await listing.load()
   } catch (reason) { formError.value = messageFor(reason) }
   finally { saving.value = false }
@@ -150,6 +159,18 @@ const shipmentStatuses: Shipment['status'][] = ['pending', 'in_transit', 'delive
           <label v-if="ship.status === 'delivered'">签收时间<input v-model="ship.delivered_at" type="datetime-local" required /></label>
           <label v-else>预计送达<input v-model="ship.eta_at" type="datetime-local" /></label>
           <button :disabled="saving">保存物流</button>
+        </form>
+        <form v-if="selection.shipment && selection.status !== 'cancelled'" class="panel-body editor-form logistics-form" @submit.prevent="saveOrder('sync')">
+          <h3>承运商轨迹</h3>
+          <label>EasyPost Tracker ID<input v-model="trackerId" maxlength="100" pattern="trk_[A-Za-z0-9]+" :readonly="Boolean(selection.shipment.tracker_id)" required /></label>
+          <p v-if="selection.shipment.tracker_id" class="muted">最近核对 {{ dateTime(selection.shipment.synced_at) }}</p>
+          <button class="button-secondary" :disabled="saving || !trackerId.trim()">同步承运商轨迹</button>
+        </form>
+        <form class="panel-body editor-form logistics-form" @submit.prevent="saveOrder('payment')">
+          <h3>订单支付凭证</h3>
+          <label>Stripe PaymentIntent ID<input v-model="paymentReference" maxlength="100" pattern="pi_[A-Za-z0-9]+" :readonly="Boolean(selection.stripe_payment_id)" required /></label>
+          <p v-if="selection.paid_cents !== null" class="muted">实付 {{ money(selection.paid_cents) }} · 实际优惠 {{ money(selection.discount_cents ?? 0) }}</p>
+          <button class="button-secondary" :disabled="saving || !paymentReference.trim()">核对订单支付</button>
         </form>
       </template>
     </section>

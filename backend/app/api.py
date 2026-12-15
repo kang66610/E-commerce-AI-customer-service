@@ -1,4 +1,4 @@
-from flask import Blueprint, abort, g
+from flask import Blueprint, abort, g, request
 from sqlalchemy import text
 
 from .after_sales import return_eligibility
@@ -35,7 +35,7 @@ def tracking(order_no):
 @api.get("/customer/orders/<order_no>/return-eligibility")
 @require_roles("customer")
 def eligibility(order_no):
-    result = return_eligibility(g.user.id, order_no)
+    result = return_eligibility(g.user.id, order_no, request.args.get("sku", "")[:40] or None)
     if result is None:
         abort(404, description="未找到该订单。")
     return result

@@ -1,10 +1,10 @@
 # 千姬商城客服
 
-Vue 3、Flask、PostgreSQL 和 LangGraph 电商智能客服系统。顾客从服务台进入在线客服、查看订单与工单，并浏览商品库；客服在工作台认领、回复和结案；管理员维护商品、订单、物流和知识库版本。首版账号由种子和运营流程提供。
+Vue 3、Flask、PostgreSQL 和 LangGraph 电商智能客服系统。顾客从服务台进入在线客服、查看订单和工单。客服在工作台认领、回复和结案。管理员可维护商品、订单、物流和知识库，并查看经营数据看板。
 
 ## Windows 本地启动
 
-需要 Python 3.11+、Node.js 22.12+ 和 PostgreSQL。在项目根目录打开 PowerShell。使用 Docker 时先启动 Docker Desktop，再执行 `docker compose up -d --wait db`。使用已有 PostgreSQL 时，在 `.env` 填写对应的 `DATABASE_URL`，数据库账号需能运行迁移和创建 `support_graph` 模式。
+需要 Python 3.11+、Node.js 22.12+ 和本机 PostgreSQL。在项目根目录打开 PowerShell。当前工作区的便携版数据库使用 `127.0.0.1:55432`，数据库名为 `support_demo`，数据目录为 `.runtime/pgdata-operations`。如果工作区尚未准备便携版，可以使用本机已有的 PostgreSQL，并在 `.env` 中配置 `DATABASE_URL`。数据库账号需能运行迁移和创建 `support_graph` 模式。
 
 ### 1. 初始化数据库和依赖
 
@@ -16,9 +16,13 @@ if (-not (Test-Path -LiteralPath '.env')) {
 }
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e './backend[dev]'
+if (Test-Path -LiteralPath '.runtime/start-native-db.py') {
+    .\.venv\Scripts\python.exe .runtime\start-native-db.py
+}
 Push-Location backend
 ..\.venv\Scripts\python.exe -m alembic upgrade head
 ..\.venv\Scripts\python.exe -m flask --app app:create_app seed-demo
+..\.venv\Scripts\python.exe -m flask --app app:create_app seed-operations
 ..\.venv\Scripts\python.exe -m alembic check
 Pop-Location
 Push-Location frontend
@@ -26,7 +30,7 @@ npm.cmd ci
 Pop-Location
 ```
 
-新库应到达迁移 `0007`。种子命令可以重复运行。空库初始化后有五个账号、六个演示 SKU、三百个生成 SKU、四笔订单、三条运单和五条知识条目，聊天与工单由顾客操作产生。生成 SKU 覆盖五个品类并带颜色、连接、轴体、表带等属性，便于目录分页和属性筛选演示。
+新库应到达迁移 `0016`。启用知识库向量检索前，数据库账号需要能执行 `CREATE EXTENSION vector`（迁移 `0016` 会自动尝试）。两个初始化命令可以重复运行。`seed-demo` 提供基础账号、商品目录、四笔基础订单和知识库。`seed-operations` 追加 90 笔相互关联的经营订单及配送、客服、工单、售后和评测记录。已有数据库先停止 API 和 Worker，执行 `alembic upgrade head` 后再启动。
 
 ### 2. 启动三个进程
 
@@ -47,7 +51,7 @@ Set-Location frontend
 npm.cmd run dev
 ```
 
-浏览器打开 [本地顾客服务台](http://127.0.0.1:5173/)；未登录也可以浏览商品库，登录入口在 [登录页](http://127.0.0.1:5173/login)，演示账号列在登录页和下方表格中。`/api/v1/health` 可确认 API 和数据库连通。worker 首次启动时会建立 LangGraph 检查点，并输出 `Text support worker ready`。发送消息后一直停在「正在查询」时，先检查 worker 进程及其 `DATABASE_URL` 是否与 Flask 一致。
+浏览器打开 [本地顾客服务台](http://127.0.0.1:5173/)。未登录也可以浏览商品库。登录入口在 [登录页](http://127.0.0.1:5173/login)，本地验收账号见下方表格。`/api/v1/health` 可确认 API 和数据库连通。worker 首次启动时会建立 LangGraph 检查点，并输出 `Text support worker ready`。发送消息后一直停在「正在查询」时，先检查 worker 进程及其 `DATABASE_URL` 是否与 Flask 一致。
 
 ### 3. 登录账号
 
@@ -57,7 +61,19 @@ npm.cmd run dev
 | --- | --- | --- |
 | 顾客 | `customer1`、`customer2` | 顾客服务台、商品库、在线客服、我的订单、帮助中心。`customer1` 的 `ORD001` 有物流轨迹，`ORD002` 暂无轨迹。 |
 | 客服 | `staff1`、`staff2` | 客服工作台，可认领待受理工单、回复和结案。 |
-| 管理员 | `admin` | 商品管理、订单与物流、FAQ 与政策。 |
+| 管理员 | `admin` | 数据看板、商品管理、订单与物流、FAQ 与政策。 |
+
+## 经营数据看板
+
+管理员登录后从侧栏进入「数据看板」。页面支持最近 7、30、90 天或自定义范围，按北京时间汇总，并在页面可见时每 15 秒读取数据库。订单金额排除已取消订单，退款按首次确认退款的日期统计。库存和知识库展示当前状态，订单、运单、工单及售后状态展示所选范围内记录的当前状态。CSV 包含每日明细、状态分布和评测指标。
+
+经营趋势支持折线图和柱状图切换，选择日期可查看具体数值。订单、运单、工单、售后和客服状态可以用环形图查看占比，也可以切换为横向条形图。品类、知识库与评测场景按数量比较。
+
+初始化的经营数据适合验证图表、报表和业务流程，不计入正式上线门槛。真实回合完成评审后，可以在 `backend/` 运行下列命令，把人工标签导入数据库供看板使用。
+
+```powershell
+..\.venv\Scripts\python.exe -m flask --app app:create_app import-support-labels support-review.json
+```
 
 ## 演示流程
 
@@ -65,8 +81,9 @@ npm.cmd run dev
 | --- | --- | --- |
 | 运营维护 | 用 `admin` 新建一个可售商品，调整价格、库存和 SKU 属性。在订单与物流中打开 `ORD001`，更新最新物流节点。在 FAQ 与政策中创建一条配送说明，先保存草稿，再发布新版。 | 顾客目录显示更新后的价格，`customer1` 查询 `ORD001` 可见最新节点。帮助中心只检索当前生效的版本，管理员可查看此前版本。 |
 | 多轮客服 | 用 `customer1` 提问「推荐一款五百元以内的手表，顺便查物流，最近有什么优惠？」再回复「ORD001」和「这单能退吗？」 | 首轮返回商品、优惠与订单号追问，接着查询物流并引用适用的退货政策。刷新页面可继续原对话。 |
-| 售后与重复提交 | 用 `customer2` 发送「我要申请退货」，补充「单号是 ORD003」，再发「可以帮我给 ORD003 申请退货吗？」 | 已签收订单进入人工审核，同一会话、同类别和同一订单复用未结案的工单编号。另开会话点「转人工」可提交人工咨询。 |
-| 人工闭环 | `staff1` 和 `staff2` 同时打开同一工单并点「认领工单」。受理人发送回复，`customer2` 在工单卡片补充信息。客服刷新队列后填写处理结果并结案。 | 一人认领成功，另一人看到冲突提示。顾客原对话显示认领、人工回复和结案结果。 |
+| 售后与重复提交 | 用 `customer2` 发送「我要申请退货」，补充「单号是 ORD003」，在多件商品的追问中回复一项 SKU。另开对话申请同一件商品的退货。 | 同一顾客、订单和商品共用未结案的售后工单。订单里另一件商品可以单独申请。 |
+| 换货与查询另一单 | 用 `customer2` 发送「耳机右耳没声，我想换货，顺便查另一单 ORD004」，再回复已签收订单的订单号和 SKU。另开对话发送「查换货进度」。 | 物流节点可先显示 ORD004 的查询结果，换货节点继续核对商品。客服审核和改派沿用同一条售后记录，顾客可跨对话查进度。 |
+| 人工闭环 | 两名客服同时认领。受理人查看交接信息并请求补充，管理员可改派。顾客在工单卡片提交说明或图片凭证，客服回复后结案。 | 一人认领成功，另一人看到冲突提示。补充后恢复处理中，结案结果可在原对话和关联对话查看，仍需处理时可重新打开。 |
 | 权限 | 用 `customer1` 查询归属 `customer2` 的 `ORD003`。用普通客服访问商品后台。 | 顾客看不到他人订单详情，客服无法访问管理员后台。 |
 
 在已经运行多日的数据库里演示退货时，如果 `ORD003` 的签收时间已超出政策窗口，可以用管理员为 `customer2` 新建订单，在物流表单将状态设为「已送达」并填写当日签收时间，然后使用新订单号演示。
@@ -77,7 +94,7 @@ MiMo 可通过 `CHAT_MODEL_THINKING=disabled` 关闭思考模式，设置为 `en
 
 ## 空库回归
 
-创建独立的 PostgreSQL 空库，例如使用 `docker compose exec -T db createdb -U support_demo support_check`。在 `backend/` 执行下列命令。故障注入用例会直接控制回合的认领和执行，在开启检查库的常驻 worker 前运行。
+创建独立的本机 PostgreSQL 空库，例如使用 `createdb -h 127.0.0.1 -p 55432 -U support_demo support_check`。在 `backend/` 执行下列命令。故障注入用例会直接控制回合的认领和执行，在开启检查库的常驻 worker 前运行。
 
 ```powershell
 $env:DATABASE_URL = 'postgresql+psycopg://support_demo:support_demo@127.0.0.1:55432/support_check'
@@ -109,7 +126,26 @@ npm.cmd run test:e2e -- --workers=1
 
 浏览器用例覆盖三种账号、运营维护、顾客对话和完整工单流程，并模拟服务已接收请求但浏览器丢失响应。PostgreSQL 专项用例覆盖重复提交、跨账号访问、过期租约回收、迟到写入、建单后写回复失败回滚，以及重试耗尽后重新发送。运行普通 `pytest -q` 时使用 SQLite 完成轻量测试，设置 `TEST_POSTGRES_URL` 会同时执行 PostgreSQL 专项测试。
 
-回合提交到完成的耗时取 `chat_turns.finished_at - chat_turns.created_at`。worker 日志记录单次尝试运行时间。启用模型辅助路由后，日志也会记录分类调用耗时和失败回退。
+回合提交到完成的耗时取 `chat_turns.finished_at - chat_turns.created_at`。Worker 日志记录单次尝试运行时间。启用模型辅助路由后，日志也会记录分类调用耗时和失败回退。在线客服通过 SSE 展示工具处理进度，重连时使用事件编号续读，并通过回合接口轮询确认最终状态。正文与工单变更在同一事务提交。
+
+工单从创建时起计首次人工回复时限，普通 30 分钟，优先 10 分钟。认领和改派保留原时限，发给顾客的人工回复、补充请求或结案结果记录首次响应。超时在客服队列标记，可使用首响筛选查看。
+
+## 承运商轨迹和商品售后
+
+1. 在 API 的 `.env` 配置 `EASYPOST_API_KEY`，在 EasyPost 创建或找到与真实运单对应的 Tracker。管理员在订单页保存运单号，再输入 `trk_...` 并点击「同步承运商轨迹」。管理员可以再次点击核对最新轨迹。顾客端和 Agent 读取同一份已核实快照。同步失败时保留上次轨迹，运输中的运单超过 24 小时未同步会显示提示。 [EasyPost Tracker 文档](https://docs.easypost.com/docs/trackers)
+2. 顾客申请退货后生成独立的商品售后单。客服审核后，顾客在原对话的工单详情填寄回运单号，客服验收后由管理员审批退款金额。售后进度会在关联对话回传，工单结案与售后状态分别记录。
+3. 在 API 的 `.env` 配置 `STRIPE_API_KEY`，管理员在订单页核对 `pi_...`。支付记录的币种应为 CNY，`metadata.order_no` 应为系统订单号。商家计算的整单优惠用 `metadata.discount_cents` 保存，实付加优惠须等于系统商品合计。本流程按已核实的实付比例分摊整单优惠，并同时限制商品和订单累计退款金额。
+4. 批准退款金额后，由管理员在 Stripe 执行退款。退款记录的 `metadata.return_case_id` 使用工作台展示的售后单 ID。回到工作台录入 `re_...` 并核对回执。只有支付单号、售后单 ID、金额、币种、环境和退款状态全部匹配时，顾客端才会显示 Stripe 确认的退款结果。 [Stripe 支付查询](https://docs.stripe.com/api/payment_intents/retrieve) · [Stripe 退款查询](https://docs.stripe.com/api/refunds/retrieve)
+
+换货使用同一售后记录的审核、寄回和验收流程。验收后由受理客服登记换出商品的运单，确认完成后顾客会看到换货结果。
+
+### 条件售后和动态规划
+
+普通咨询沿用快速路由。条件换货或按购买时间查询售后并搭配商品推荐时，Planner 生成目标，Executor 执行白名单工具，Verifier 检查结果，Replanner 根据证据添加后续任务。换货初步条件明确不满足且顾客要求备选方案时才检查退货资格。推荐根据商品目录中的价格与参数比较。
+
+动态工具阶段最多 8 个执行与校验步骤、5 次工具调用，预算 5 秒，模型费用为零。售后申请须在对应对话回复「确认换货」或「确认退货」。确认有效期 15 分钟并绑定上一条回复，提交前由业务模块重新核对订单商品和资格。
+
+政策问答展示引用的具体版本和适用范围。订单资格按下单时生效的政策和订单项品类判断。新订单保存下单时的品类，旧订单在迁移时用现有目录回填。存在多件商品且适用不同政策时，顾客可以指定 SKU。订单实际优惠和实付取自核实过的支付记录。
 
 ### 2026-12-10 验收记录
 
@@ -141,12 +177,70 @@ Pop-Location
 
 本机 CLIP 通过实际上传接口、LangGraph 和 PostgreSQL 验收。4 张公开商品照片的 Top-3 同品类参考 SKU 命中为 3/4。键盘、耳机和手表正面照直接返回对应候选。充电器照片触发品类确认，回复「配件」后返回 `QJ-004`。手表侧背面照和非商品照片均给出澄清提示。这里的参考 SKU 来自店内同类商品，照片与样例规模适用于功能验证。 [键盘](https://commons.wikimedia.org/wiki/File:Keychron_K4_mechanical_keyboard.jpg) · [耳机](https://commons.wikimedia.org/wiki/File:Sony_Headphones_(40476165073).jpg) · [手表正面](https://commons.wikimedia.org/wiki/File:Apple_Watch_Series_4_Extract.png) · [充电器](https://commons.wikimedia.org/wiki/File:Wireless_Charger_white_front.jpg) · [手表侧背面](https://commons.wikimedia.org/wiki/File:Apple_Watch_Series_4_40mm_space_gray_Aluminum.jpg)
 
+## 知识库与混合检索
+
+知识库保存版本化政策，支持批量导入说明书和售后政策，并对顾客问题做检索增强回答。链路为：Query Rewrite → 主题、品类、生效时间过滤 → BM25 关键词召回 + BGE-M3 向量召回（PostgreSQL + pgvector）→ RRF 融合 → BGE-Reranker 精排 → 证据充分性判断。有依据时返回政策正文，并附标题、版本号、生效时间和检索轨迹；证据不足时明确说明并建议转人工。模型文件缺失或 `RAG_ENABLED=0` 时自动退回原有关键词检索。
+
+### 准备模型与索引
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e './backend[dev,rag]'
+Push-Location backend
+..\.venv\Scripts\python.exe -m alembic upgrade head
+..\.venv\Scripts\python.exe -m flask --app app:create_app setup-rag
+..\.venv\Scripts\python.exe -m flask --app app:create_app reindex-kb
+Pop-Location
+```
+
+`setup-rag` 下载两份量化 ONNX 模型，共约 1.1 GB：BGE-M3 约 570 MB，BGE-Reranker-v2-M3 约 570 MB，默认放在 `.runtime/rag-bge-m3` 和 `.runtime/rag-bge-reranker`。首次加载约 2 秒，之后查询在 CPU 上运行。删除模型目录或设置 `RAG_ENABLED=0` 即可停用向量与精排。
+
+`.env` 可选配置：`RAG_ENABLED`、`RAG_QUERY_REWRITE`（默认开启，使用 `CHAT_MODEL` 改写问题）、`RAG_EMBEDDING_MODEL_DIR`、`RAG_RERANKER_MODEL_DIR`。相似度与精排阈值见 `create_app` 中的 `RAG_MIN_VECTOR_SCORE` 与 `RAG_MIN_RERANK_SCORE`。
+
+### 后台功能
+
+管理员在「知识库」中可使用四个页签：
+
+| 页签 | 功能 |
+| --- | --- |
+| 条目与版本 | 维护政策草稿、发布版本、查看生效历史和分段向量状态。 |
+| 文档导入 | 批量上传 TXT、Markdown、PDF、DOCX，解析后预览分段，确认后保存为草稿并进入审核发布流程。 |
+| 检索调试 | 输入问题后查看改写后的查询、BM25/向量/RRF/精排候选与分数、过滤条件、耗时和最终证据判断。 |
+| 质量数据 | 近 30 天检索次数、知识命中率、有据回答率、平均耗时、未命中问题排行和失效知识提醒。 |
+
+统计口径：命中率 = 返回证据的检索次数 / 全部检索次数；有据回答率 = 有依据回答次数 / 全部检索次数；未命中问题按查询文本聚合。失效提醒覆盖发布时间超过 180 天、近 90 天无命中或尚未发布的条目。
+
+检索日志写入 `kb_retrieval_logs`，分块与向量写入 `kb_chunks`。发布或编辑版本会自动重建分块并生成向量；批量导入的文档默认是草稿，需在「条目与版本」中发布后才会进入检索。
+
 ## 标注评测
 
 在 `backend/` 执行 `..\.venv\Scripts\python.exe -m flask --app app:create_app evaluate-support <标注文件.json>`。标注文件是回合记录数组。`correct` 标记业务结果是否正确，`expected_escalation` 和 `escalated` 分别记录预期与实际转人工，`resolved` 由顾客确认或人工标注，`latency_ms` 为提交至完成的毫秒数。图片样本可以提供 `expected_sku` 与按返回顺序排列的 `skus`。无标注解决结果的回合单独统计，分母为零时输出 `null`。
+
+```powershell
+..\.venv\Scripts\python.exe -m flask --app app:create_app export-support-evidence --hours 168 --limit 500 |
+    Set-Content -Encoding utf8 support-review.json
+..\.venv\Scripts\python.exe -m flask --app app:create_app evaluate-support support-review.json --gate
+```
+
+导出包含回合 ID、工具路由、证据版本 ID、完成耗时和可用的人工首响时间。需人工标注 `scenario`、`correct`、`critical`、`expected_escalation` 和 `repeat_contact`。重复咨询按顾客因同一问题再次求助标注，观测窗口未结束时留空。Worker 的结构化日志按同一个 `turn_id` 记录排队、模型分类和工具耗时。
+
+上线门槛要求每条样本 ID 唯一，商品、物流、政策、多意图、售后、人工、故障恢复和权限各有至少 3 条标注。整体业务正确率至少 95%，至少 30 条，关键样本至少 5 条且零失败。至少 5 条应转人工样本且零漏转，至少 5 条实际转人工样本且误转率不超过 15%。至少 10 条已核实重复咨询结果且重复率不超过 20%。回合 P95 上限 10 秒，至少 30 条。人工首响 P95 上限 30 分钟，至少 5 条。样本不足或任一项不达标时，命令返回退出码 1 并列出原因。
 
 公开照片能验证品类识别、同类商品推荐和模糊图处理。正式的 SKU 评测需要商家的 SKU 对应商品图，以及有真实 SKU 标签的顾客拍摄图，用来覆盖同品类不同型号、光线和视角变化、遮挡与无匹配场景。
 
 MiMo JSON 模式复测增加了一张公开音箱照片。五张商品样片各自的同品类参考 SKU 均进入 Top 3。七张样片中六张符合预先标注的预期，手表侧背面样片在预期澄清时返回了同类候选。 [JBL GO4 音箱照片，TaurusEmerald，CC BY-SA 4.0](https://commons.wikimedia.org/wiki/File:JBL_GO4_Speaker.jpg)
 
 阶段设计见[开工方案](docs/superpowers/plans/2026-12-10-ecommerce-support-v1.md)。
+
+## 客服工具注册与审计
+
+客服快速路由和动态任务规划通过统一注册表调用商品查询、商品对比、历史订单、物流、实付与售后资格。读取工具按登录顾客核实范围，采用输入与输出 Schema、单次预算及有限重试。连续失败触发 Worker 进程内 30 秒熔断，冷却后允许一次试探调用。读取不缓存订单、库存或售后结果。
+
+售后申请仅对明确的顾客指令或已绑定的确认回合生效，按回合做幂等控制，业务模块继续按订单商品复用处理中工单。地址修改、取消订单和退款执行标记为高风险，客服 Agent 不可调用。已有后台人工业务入口继续使用原权限。
+
+管理员可以通过 `GET /api/v1/admin/tools` 查看工具清单和 Schema，通过 `GET /api/v1/admin/tools/audit` 查看调用状态、耗时、尝试次数与成本。审计保留账号和回合关联，局部查询结果和顾客原文不写入审计表。
+
+## 顾客偏好与会话记忆
+
+顾客可在[个性化偏好](http://127.0.0.1:5173/customer/preferences)开启或关闭个性化，并查看、添加、修改和删除按品类保存的预算、用途、佩戴偏好和尺码。默认关闭。开启后，客服只保存识别到的明确长期偏好，并记录来源、置信度和 180 天有效期。关闭后，后续对话停止读取和自动保存偏好，现有条目仍可查看和删除。
+
+短期记忆保留最近对话和当前任务。会话摘要只保留最近商品品类和有限的意图标签，供同一会话继续推荐时参考。历史订单、售后、库存和退款状态通过业务工具查询。个性化偏好优先用于补足当前请求缺失的条件，商品规格以目录标注为准。

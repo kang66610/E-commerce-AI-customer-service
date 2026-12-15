@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { PhBookOpen, PhHeadset, PhPackage, PhSignOut, PhTruck } from '@phosphor-icons/vue'
+import { PhBookOpen, PhChartLineUp, PhHeadset, PhPackage, PhSignOut, PhTruck } from '@phosphor-icons/vue'
 import { vGlassTrack } from '../glass/track'
 import { roleHome, roleName, signOut, user } from '../session'
 import { messageFor } from '../workspace'
@@ -11,6 +11,7 @@ const router = useRouter()
 const busy = ref(false)
 const error = ref('')
 const workLinks = [
+  { to: '/admin/analytics', title: '数据看板', icon: PhChartLineUp },
   { to: '/admin', title: '商品管理', icon: PhPackage },
   { to: '/admin/orders', title: '订单与物流', icon: PhTruck },
   { to: '/admin/knowledge', title: 'FAQ 与政策', icon: PhBookOpen },

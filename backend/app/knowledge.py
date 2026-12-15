@@ -1,15 +1,20 @@
+from collections import Counter
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+import re
 from typing import Annotated, Literal
 
-from flask import Blueprint, abort, g, request
+from flask import Blueprint, abort, current_app, g, request
 from pydantic import Field
 from sqlalchemy import func, or_, select
 
 from .auth import require_roles
 from .db import get_db
+from .documents import MAX_DOCUMENT_BYTES, extract_text
 from .http import Input, filter_value, matching_text, page, read_input, search_pattern, validate_input
-from .models import Article, ArticleVersion
+from .models import Article, ArticleVersion, KbChunk, KbRetrievalLog
 from .orders import date_json
+from .rag import chunk_text, rag_status, retrieve_knowledge, sync_chunks
 
 
 knowledge_admin = Blueprint("knowledge_admin", __name__, url_prefix="/api/v1/admin/kb")
@@ -29,7 +34,7 @@ class ReturnRule(Input):
 
 class VersionInput(Input):
     title: Annotated[str, Field(min_length=1, max_length=160)]
-    body: Annotated[str, Field(min_length=1, max_length=8000)]
+    body: Annotated[str, Field(min_length=1, max_length=50000)]
     aliases: list[Annotated[str, Field(min_length=1, max_length=80)]] = Field(default_factory=list, max_length=20)
     category: Annotated[str, Field(min_length=1, max_length=64)] | None = None
     return_rule: ReturnRule | None = None
@@ -43,9 +48,78 @@ def current_version_conditions(moment):
     )
 
 
-def get_policy(article_key, moment):
-    return get_db().scalar(select(ArticleVersion).join(Article, Article.id == ArticleVersion.article_id)
-                           .where(Article.article_key == article_key, *current_version_conditions(moment)))
+def return_policy(moment, category):
+    base = select(Article, ArticleVersion).join(ArticleVersion).where(
+        Article.topic == "return", ArticleVersion.return_rule_json.is_not(None), *current_version_conditions(moment))
+    if category:
+        matches = get_db().execute(base.where(ArticleVersion.scope_json["category"].as_string() == category).limit(2)).all()
+        if matches:
+            # Conflicting policies require manual review.
+            return matches[0] if len(matches) == 1 else None
+    return get_db().execute(base.where(Article.article_key == "return-policy")).one_or_none()
+
+
+def evidence_reference(article, version):
+    return {"article_key": article.article_key, "title": version.title, "version_no": version.version_no,
+            "version_id": str(version.id), "effective_from": date_json(version.effective_from),
+            "category": version.scope_json.get("category")}
+
+
+GENERAL_TOPICS = {
+    "promotion": {"优惠", "优惠政策", "折扣", "活动", "满减", "积分", "促销", "会员优惠", "会员积分"},
+    "delivery": {"配送规则", "配送政策", "发货规则", "物流", "查物流", "在哪查物流", "哪里查物流"},
+    "return": {"退货", "退货政策", "售后", "售后政策", "申请退货"},
+    "account": {"账号", "登录", "看我的订单", "查看订单", "看订单"},
+}
+GENERIC_PREFIX = re.compile(r"^(?:(?:请问|帮我|看看|看下|问一下|最近|现在|当前|店铺|商城|有什么|有哪些|有没有|想了解|如何|怎么))+")
+GENERIC_SUFFIX = re.compile(r"(?:是什么|有哪些|怎么用|如何使用|吗|呢)+$")
+
+
+def normalized(value):
+    return re.sub(r"[\W_]+", "", value).casefold()
+
+
+def retrieve_faq(question, topics, category, moment=None):
+    clauses = [normalized(part) for part in re.split(r"[，。！？、；,!?.;\n]|顺便|同时|另外|以及", question)]
+    clauses = [part for part in clauses if part]
+    if not clauses:
+        return []
+    query = (select(Article, ArticleVersion).join(ArticleVersion)
+             .where(*current_version_conditions(moment or datetime.now(UTC))).order_by(Article.article_key))
+    scope = ArticleVersion.scope_json["category"].as_string()
+    query = query.where(or_(scope.is_(None), scope == category))
+    if topics:
+        query = query.where(Article.topic.in_(topics))
+    best = {}
+    for article, version in get_db().execute(query.execution_options(yield_per=100)):
+        title = normalized(version.title)
+        aliases = [normalized(alias) for alias in version.aliases_json]
+        body = normalized(version.body)
+        score = 0
+        generic = GENERAL_TOPICS.get(article.topic, set())
+        for clause in clauses:
+            key = GENERIC_SUFFIX.sub("", GENERIC_PREFIX.sub("", clause))
+            if category:
+                key = key.removeprefix(category).removesuffix(category)
+            if key in generic:
+                score = max(score, 20 + (10 if key in title or key in aliases else 0))
+            if len(key) >= 4:
+                if key in title or key in aliases:
+                    score = max(score, 100 + len(key))
+                elif key in body:
+                    score = max(score, 55 + len(key))
+            for phrase in [title, *aliases]:
+                if len(phrase) >= 4 and phrase in clause:
+                    score = max(score, 85 + len(phrase))
+        if score == 0:
+            continue
+        if category and version.scope_json.get("category") == category:
+            score += 15
+        previous = best.get(article.topic)
+        if previous is None or score > previous[0]:
+            best[article.topic] = (score, article, version)
+    return [{**evidence_reference(article, version), "body": version.body} for _, article, version in
+            sorted(best.values(), key=lambda item: -item[0])[:3]]
 
 
 def version_json(version):
@@ -80,9 +154,7 @@ def find_faq(term="", topic="", category="", cursor="", limit=20):
         query = query.where(Article.article_key > cursor[:80])
     rows = get_db().execute(query.order_by(Article.article_key).limit(limit + 1)).all()
     return {"items": [
-        {"article_key": article.article_key, "topic": article.topic, "title": version.title, "body": version.body,
-         "version_no": version.version_no, "effective_from": date_json(version.effective_from),
-         "category": version.scope_json.get("category")}
+        {**evidence_reference(article, version), "topic": article.topic, "body": version.body}
         for article, version in rows[:limit]
     ], "next_cursor": rows[limit - 1][0].article_key if len(rows) > limit else None}
 
@@ -111,8 +183,9 @@ def find_version(article_id, version_id):
 def write_version(version, article, values):
     if article.article_key == "return-policy" and values.category:
         abort(400, description="整单退货政策适用于全店商品。")
-    if values.return_rule is not None and article.article_key != "return-policy":
-        abort(400, description="退货规则应维护在 return-policy 条目。")
+    if values.return_rule is not None and (article.topic != "return" or (
+            article.article_key != "return-policy" and not values.category)):
+        abort(400, description="品类退货规则应填写适用品类，并保存在售后主题中。")
     version.title, version.body = values.title, values.body
     version.aliases_json = values.aliases
     version.scope_json = {"category": values.category} if values.category else {}
@@ -181,6 +254,8 @@ def create_version(article_id):
     version = ArticleVersion(article_id=article_id, version_no=(current_no or 0) + 1)
     write_version(version, article, values)
     db.add(version)
+    db.flush()
+    sync_chunks(db, article, version)
     db.commit()
     return version_json(version), 201
 
@@ -196,6 +271,7 @@ def update_version(article_id, version_id):
         abort(400, description="请提供需要修改的字段。")
     values = {key: value for key, value in version_json(version).items() if key in VersionInput.model_fields}
     write_version(version, article, validate_input(VersionInput, {**values, **data}))
+    sync_chunks(get_db(), article, version)
     get_db().commit()
     return version_json(version)
 
@@ -212,7 +288,7 @@ def publish_version(article_id, version_id):
         return version_json(version)
     if version.status != "draft" or (previous and previous.version_no > version.version_no):
         abort(409, description="请新建版本后发布。")
-    if article.article_key == "return-policy" and not version.return_rule_json:
+    if article.article_key == "return-policy" and (article.topic != "return" or not version.return_rule_json):
         abort(400, description="请填写退货申请窗口后发布。")
     now = datetime.now(UTC)
     if previous is not None:
@@ -222,5 +298,174 @@ def publish_version(article_id, version_id):
         db.flush()
     version.status = "published"
     version.effective_from = version.published_at = now
+    if not db.scalar(select(func.count(KbChunk.id)).where(KbChunk.version_id == version.id)):
+        sync_chunks(db, article, version)
     db.commit()
     return version_json(version)
+
+
+BATCH_LIMIT = 10
+UPLOAD_MAX = (MAX_DOCUMENT_BYTES + 64 * 1024) * BATCH_LIMIT
+
+
+def document_key(db, filename):
+    stem = re.sub(r"[^a-z0-9-]+", "-", Path(filename or "").stem.lower()).strip("-")[:56]
+    base = f"doc-{stem}" if stem else "doc"
+    candidate, index = base, 1
+    while db.scalar(select(Article.id).where(Article.article_key == candidate)) is not None:
+        index += 1
+        candidate = f"{base[:74]}-{index}"
+    return candidate
+
+
+def chunk_preview(body, limit=20):
+    return [{"chunk_no": item["chunk_no"], "heading": item["heading"], "body": item["body"],
+             "chars": item["token_count"]} for item in chunk_text(body)[:limit]]
+
+
+@knowledge_admin.post("/preview")
+def preview_documents():
+    request.max_content_length = UPLOAD_MAX
+    files = [item for item in request.files.getlist("files") if item and item.filename]
+    if not files or len(files) > BATCH_LIMIT:
+        abort(400, description=f"请上传 1 至 {BATCH_LIMIT} 个文档。")
+    items, errors = [], []
+    for item in files:
+        data = item.stream.read(MAX_DOCUMENT_BYTES + 1)
+        try:
+            body = extract_text(item.filename, data)
+        except ValueError as error:
+            errors.append({"file": item.filename, "message": str(error)})
+            continue
+        chunks = chunk_text(body)
+        items.append({"file": item.filename, "chars": len(body), "chunks": len(chunks),
+                      "preview": [{"chunk_no": row["chunk_no"], "heading": row["heading"],
+                                   "body": row["body"], "chars": row["token_count"]} for row in chunks[:20]]})
+    return {"items": items, "errors": errors}
+
+
+@knowledge_admin.post("/documents")
+def upload_documents():
+    request.max_content_length = UPLOAD_MAX
+    topic = request.form.get("topic", "general")
+    if topic not in TOPICS:
+        abort(400, description="请选择有效的知识主题。")
+    category = (request.form.get("category") or "").strip()[:64] or None
+    files = [item for item in request.files.getlist("files") if item and item.filename]
+    if not files or len(files) > BATCH_LIMIT:
+        abort(400, description=f"请上传 1 至 {BATCH_LIMIT} 个文档。")
+    db, items, errors = get_db(), [], []
+    for item in files:
+        data = item.stream.read(MAX_DOCUMENT_BYTES + 1)
+        try:
+            body = extract_text(item.filename, data)
+            article = Article(article_key=document_key(db, item.filename), topic=topic)
+            db.add(article)
+            db.flush()
+            version = ArticleVersion(article_id=article.id, version_no=1,
+                                     title=(Path(item.filename).stem or "上传文档")[:160], body=body,
+                                     aliases_json=[], scope_json={"category": category} if category else {},
+                                     return_rule_json=None, status="draft", editor_id=g.user.id)
+            db.add(version)
+            db.flush()
+            rows = sync_chunks(db, article, version)
+        except ValueError as error:
+            errors.append({"file": item.filename, "message": str(error)})
+            continue
+        items.append({"article": article_json(article), "version_id": str(version.id), "title": version.title,
+                      "chars": len(body), "chunks": len(rows),
+                      "preview": [{"chunk_no": row.chunk_no, "heading": row.heading, "body": row.body,
+                                   "chars": row.token_count} for row in rows[:5]]})
+    db.commit()
+    return {"items": items, "errors": errors}
+
+
+@knowledge_admin.get("/articles/<uuid:article_id>/versions/<uuid:version_id>/chunks")
+def version_chunks(article_id, version_id):
+    find_article(article_id)
+    find_version(article_id, version_id)
+    rows = get_db().scalars(select(KbChunk).where(KbChunk.version_id == version_id).order_by(KbChunk.chunk_no))
+    return {"items": [{"chunk_no": row.chunk_no, "heading": row.heading, "body": row.body,
+                       "chars": row.token_count, "embedded": row.embedding is not None} for row in rows]}
+
+
+@knowledge_admin.get("/search-debug")
+def search_debug():
+    query = request.args.get("q", "").strip()
+    if not query:
+        abort(400, description="请输入要调试的问题。")
+    topic = filter_value("topic", TOPICS)
+    category = request.args.get("category", "").strip()[:64]
+    items, meta = retrieve_knowledge(query, [topic] if topic else [], category, debug=True, log=False)
+    return {"items": [{**item, "body": item["body"][:600]} for item in items], "meta": meta,
+            "status": rag_status()}
+
+
+def aware(value):
+    return value.replace(tzinfo=value.tzinfo or UTC) if value else None
+
+
+def stale_versions(db, logs):
+    limit_days = int(current_app.config.get("RAG_STALE_DAYS", 180))
+    now = datetime.now(UTC)
+    last_hit = {}
+    for row in logs:
+        created = aware(row.created_at)
+        for key in row.article_keys_json or []:
+            if key not in last_hit or created > last_hit[key]:
+                last_hit[key] = created
+    rows = db.execute(select(Article, ArticleVersion).join(ArticleVersion)
+                      .where(*current_version_conditions(now))).all()
+    items, live_ids = [], set()
+    for article, version in rows:
+        live_ids.add(article.id)
+        effective = aware(version.effective_from)
+        age = (now - effective).days if effective else None
+        last = last_hit.get(article.article_key)
+        reasons = []
+        if age is not None and age >= limit_days:
+            reasons.append(f"已 {age} 天未更新")
+        if last is None and age is not None and age >= 90:
+            reasons.append("近 90 天无命中")
+        elif last is not None and (now - last).days >= 90:
+            reasons.append(f"最近命中在 {(now - last).days} 天前")
+        if reasons:
+            items.append({"article_key": article.article_key, "title": version.title, "topic": article.topic,
+                          "version_no": version.version_no, "days_old": age,
+                          "last_hit_at": last.isoformat() if last else None, "reasons": reasons})
+    published_ids = set(db.scalars(select(ArticleVersion.article_id)
+                                   .where(ArticleVersion.status == "published")))
+    for article in db.scalars(select(Article)):
+        if article.id not in live_ids and article.id not in published_ids:
+            items.append({"article_key": article.article_key, "title": None, "topic": article.topic,
+                          "version_no": None, "days_old": None, "last_hit_at": None, "reasons": ["尚未发布"]})
+    return sorted(items, key=lambda item: -(item["days_old"] or 0))[:50]
+
+
+@knowledge_admin.get("/insights")
+def knowledge_insights():
+    days = min(365, max(1, request.args.get("days", 30, type=int)))
+    since = datetime.now(UTC) - timedelta(days=days)
+    db = get_db()
+    logs = list(db.scalars(select(KbRetrievalLog).where(KbRetrievalLog.created_at >= since)
+                           .order_by(KbRetrievalLog.created_at.desc()).limit(5000)))
+    chat_logs = [row for row in logs if row.source == "chat"]
+    total = len(chat_logs)
+    hits = sum(1 for row in chat_logs if row.hit)
+    answered = sum(1 for row in chat_logs if row.decision == "answered")
+    misses = Counter(row.query.strip()[:120] for row in chat_logs if not row.hit)
+    chunk_total = db.scalar(select(func.count(KbChunk.id))) or 0
+    embedded = db.scalar(select(func.count(KbChunk.id)).where(KbChunk.embedding.is_not(None))) or 0
+    return {
+        "window_days": days,
+        "queries": total,
+        "hits": hits,
+        "hit_rate": round(hits / total, 4) if total else 0,
+        "answered": answered,
+        "resolution_rate": round(answered / total, 4) if total else 0,
+        "average_latency_ms": round(sum(row.latency_ms for row in chat_logs) / total) if total else 0,
+        "misses": [{"query": query, "count": count} for query, count in misses.most_common(10)],
+        "stale": stale_versions(db, logs),
+        "chunks": {"total": chunk_total, "embedded": embedded},
+        "status": rag_status(),
+    }

@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+import json
 import logging
 from time import monotonic, sleep
 from uuid import UUID
@@ -12,14 +13,18 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.postgres import PostgresSaver
 from psycopg import connect
 from psycopg.rows import dict_row
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from ..conversation_graph.graph import ActorContext, build_graph
+from ..conversation_graph.graph import (NODE_LABELS, ActorContext, build_graph, reply_with_action_outcome,
+                                        reply_with_ticket_outcome)
 from ..conversation_graph.router import model_router, reply_composer
-from ..models import ChatTurn, Conversation, Message, User
-from ..tickets.service import open_or_reuse, ticket_block
+from ..models import ChatTurn, ChatTurnEvent, Conversation, Message, Ticket, User
+from ..orders import utc_time
+from ..tools import ToolError, invoke_write_tool, write_ticket_tool
+from ..conversation_graph.planning import planner
+from ..conversation_graph.router import CATEGORY_ATTRIBUTES, resolve_route
 from .storage import append_message
 
 
@@ -34,6 +39,7 @@ class Claim:
     turn_id: UUID
     conversation_id: UUID
     attempt_no: int
+    queued_ms: int = 0
 
 
 def engine_for(application):
@@ -56,7 +62,8 @@ def claim_one(engine):
         turn.status = "running"
         turn.attempt_no += 1
         turn.started_at, turn.lease_until = now, now + LEASE_LENGTH
-        return Claim(turn.id, turn.conversation_id, turn.attempt_no)
+        delay_ms = max(0, round((now - utc_time(turn.created_at)).total_seconds() * 1000))
+        return Claim(turn.id, turn.conversation_id, turn.attempt_no, delay_ms)
 
 
 def load_input(engine, claim):
@@ -71,14 +78,70 @@ def load_input(engine, claim):
         latest_input = next((row.turn_id for row in previous if row.role == "customer" and row.turn_id), None)
         latest_reply = next((row.turn_id for row in previous if row.role == "assistant" and row.turn_id), None)
         context = dict(conversation.context_json)
-        pending = context.get("pending")
-        if pending and pending.get("kind") == "return_request" and pending.get("confirm"):
+        planning_pending = context.get("planning_pending")
+        if planning_pending and (not latest_input or latest_input != latest_reply
+                                 or planning_pending.get("prompt_turn_id") != str(latest_reply)):
+            context.pop("planning_pending")
+        pending = context.get("pending") or {}
+        if pending.get("kind") == "return_item" or (pending.get("kind") == "return_request" and pending.get("confirm")):
             if not latest_input or latest_input != latest_reply or pending.get("prompt_turn_id") != str(latest_reply):
                 context.pop("pending")
         return owner.id, {"text": message.text, "context": context, "turn_id": str(claim.turn_id),
+                          "preference_revision": owner.preference_revision if owner.personalization_enabled else None,
                           "recent_messages": [{"role": row.role, "text": row.text} for row in reversed(previous)],
                           "conversation_id": str(conversation.id),
                           "attachment_id": str(message.attachment_id) if message.attachment_id else None}
+
+
+def confirmed_after_sale(db, conversation, turn, proposal):
+    """Authorize writes from the actual user turn and its preceding prompt."""
+    message = db.scalar(select(Message).where(Message.turn_id == turn.id, Message.role == "customer"))
+    if message is None or not message.text:
+        return False
+    context = dict(conversation.context_json)
+    previous = list(db.scalars(select(Message).where(Message.conversation_id == conversation.id,
+               Message.seq < message.seq, Message.turn_id.is_not(None)).order_by(Message.seq.desc()).limit(8)))
+    user_turn = next((row.turn_id for row in previous if row.role == "customer"), None)
+    reply_turn = next((row.turn_id for row in previous if row.role == "assistant"), None)
+    for key in ("planning_pending", "pending"):
+        pending = context.get(key)
+        if pending and (not user_turn or user_turn != reply_turn or pending.get("prompt_turn_id") != str(reply_turn)):
+            context.pop(key)
+    action = proposal.get("service_kind", "return")
+    if proposal.get("recheck_eligibility"):
+        confirmation = planner(message.text, context, list(CATEGORY_ATTRIBUTES))
+        return isinstance(confirmation, dict) and confirmation.get("kind") == "confirm" and (
+            confirmation["service_kind"], confirmation["order_no"], confirmation["sku"]
+        ) == (action, proposal.get("order_no"), proposal.get("item_sku"))
+    if active := context.get("active_order_id"):
+        from ..models import Order
+
+        context["active_order_no"] = db.scalar(select(Order.order_no).where(
+            Order.id == UUID(active), Order.customer_id == conversation.customer_id))
+    route = resolve_route(message.text, context, list(CATEGORY_ATTRIBUTES))
+    if action == "exchange":
+        exchange = route.get("exchange")
+        return bool(exchange and (exchange["order_no"], exchange["sku"]) ==
+                    (proposal.get("order_no"), (proposal.get("item_sku") or "").upper()))
+    return route["return_request"] and route["orders"] == [proposal.get("order_no")]
+
+
+def confirmed_action(db, conversation, turn, action):
+    """Authorize a high-risk tool only when the customer answers the exact prompt."""
+    message = db.scalar(select(Message).where(Message.turn_id == turn.id, Message.role == "customer"))
+    if message is None or not message.text:
+        return False
+    pending = dict(conversation.context_json).get("pending") or {}
+    if (pending.get("kind") != "action_confirm" or pending.get("action") != action.get("tool")
+            or pending.get("params") != action.get("params")):
+        return False
+    if message.text.strip(" 。！!\n") not in {pending.get("expected"), "确认"}:
+        return False
+    previous = list(db.scalars(select(Message).where(Message.conversation_id == conversation.id,
+               Message.seq < message.seq, Message.turn_id.is_not(None)).order_by(Message.seq.desc()).limit(6)))
+    user_turn = next((row.turn_id for row in previous if row.role == "customer"), None)
+    reply_turn = next((row.turn_id for row in previous if row.role == "assistant"), None)
+    return bool(user_turn and user_turn == reply_turn and pending.get("prompt_turn_id") == str(reply_turn))
 
 
 def finalize(engine, claim, answer=None, permanent_error=None):
@@ -86,29 +149,69 @@ def finalize(engine, claim, answer=None, permanent_error=None):
         conversation = db.get(Conversation, claim.conversation_id, with_for_update=True)
         turn = db.get(ChatTurn, claim.turn_id, with_for_update=True)
         now = datetime.now(UTC)
-        if (turn.status != "running" or turn.attempt_no != claim.attempt_no or turn.lease_until is None
-                or turn.lease_until.replace(tzinfo=turn.lease_until.tzinfo or UTC) <= now):
+        if not owns_lease(turn, claim, now):
             return False
         turn.lease_until = None
         if answer is not None:
+            updates = answer.get("preference_updates")
+            owner = db.get(User, conversation.customer_id, with_for_update=True) if updates or answer.get("personalization_used") else None
+            preference_current = (owner is not None and owner.is_active and owner.personalization_enabled
+                                  and owner.preference_revision == answer.get("preference_revision"))
+            if answer.get("personalization_used") and not preference_current:
+                if turn.attempt_no >= MAX_ATTEMPTS:
+                    turn.status = "failed"
+                    turn.error_code = "TURN_EXECUTION_FAILED"
+                    turn.finished_at = now
+                else:
+                    turn.status = "queued"
+                return True
             content = answer["answer"]
             payload = answer["payload"]
             ticket = None
             if proposal := answer.get("ticket_proposal"):
-                ticket, created = open_or_reuse(db, conversation, turn, proposal)
-                if ticket is not None:
-                    payload = {**payload, "trace": {**payload.get("trace", {}), "ticket_no": ticket.ticket_no}}
-                    if created and ticket.kind == "after_sale":
-                        update = f"退货申请已提交，等待客服审核。工单号 {ticket.ticket_no}。"
-                    elif created:
-                        update = f"已转人工，工单 {ticket.ticket_no} 正在等待客服受理。"
-                    else:
-                        update = f"这项诉求已有工单 {ticket.ticket_no}，可以继续在原对话查看进度。"
-                    payload = {**payload, "blocks": [*payload["blocks"], ticket_block(ticket)]}
+                rejection = None
+                try:
+                    confirmed = proposal["kind"] == "after_sale" and confirmed_after_sale(db, conversation, turn, proposal)
+                    ticket, created = write_ticket_tool(db, conversation, turn, proposal, confirmed=confirmed)
+                except ToolError as error:
+                    rejection = str(error)
+                    content, payload = reply_with_ticket_outcome(content, payload, None, rejection=rejection)
                 else:
-                    update = "未能关联该订单，请核对订单号和下单账户。"
-                content = f"{content}\n\n{update}" if content else update
-            append_message(db, conversation, turn, "assistant", content, payload, ticket_id=ticket.id if ticket else None)
+                    content, payload = reply_with_ticket_outcome(content, payload, ticket, created)
+                planning = payload.get("trace", {}).get("planning")
+                if planning:
+                    planning["plan_steps"] = [{
+                        "key": "submit_after_sale", "status": "completed" if ticket else "blocked",
+                        "detail": f"已关联工单 {ticket.ticket_no}。" if ticket else (
+                            rejection or "未能核实订单商品，申请未提交。"),
+                    }]
+            if action := answer.get("action_proposal"):
+                try:
+                    confirmed = confirmed_action(db, conversation, turn, action)
+                    value = invoke_write_tool(action["tool"], db, conversation, turn, action["params"],
+                                              confirmed=confirmed)
+                except ToolError as error:
+                    content, payload = reply_with_action_outcome(content, payload, action, rejection=str(error))
+                else:
+                    content, payload = reply_with_action_outcome(content, payload, action, value)
+            ticket_id = ticket.id if ticket else None
+            cards = [block for block in payload.get("blocks", []) if block["type"] == "ticket"]
+            if ticket_id is None and len(cards) == 1:
+                ticket_id = db.scalar(select(Ticket.id).where(Ticket.ticket_no == cards[0]["ticket_no"],
+                                                             Ticket.customer_id == conversation.customer_id))
+            append_message(db, conversation, turn, "assistant", content, payload, ticket_id=ticket_id)
+            if updates and preference_current:
+                from ..preferences import store_preference
+                for item in updates:
+                    store_preference(db, owner.id, item, now, turn_id=turn.id, observed_at=turn.created_at)
+            base = event_sequence(db, turn.id)
+            if planning := payload.get("trace", {}).get("planning"):
+                base += 1
+                db.add(ChatTurnEvent(turn_id=turn.id, seq=base, attempt_no=claim.attempt_no,
+                                     event_type="plan", payload_json={"planning": planning}))
+            for offset, chunk in enumerate(text_chunks(content), start=1):
+                db.add(ChatTurnEvent(turn_id=turn.id, seq=base + offset, attempt_no=claim.attempt_no,
+                                     event_type="delta", payload_json={"text": chunk}))
             conversation.context_json = answer["context"]
             turn.status, turn.finished_at = "completed", now
         elif permanent_error is not None or turn.attempt_no >= MAX_ATTEMPTS:
@@ -119,28 +222,98 @@ def finalize(engine, claim, answer=None, permanent_error=None):
         return True
 
 
+def owns_lease(turn, claim, now):
+    return (turn.status == "running" and turn.attempt_no == claim.attempt_no and turn.lease_until is not None
+            and turn.lease_until.replace(tzinfo=turn.lease_until.tzinfo or UTC) > now)
+
+
+def event_sequence(db, turn_id):
+    return db.scalar(select(func.max(ChatTurnEvent.seq)).where(ChatTurnEvent.turn_id == turn_id)) or 0
+
+
+def event_publisher(engine, claim):
+
+    def publish(kind, payload):
+        with Session(engine) as db, db.begin():
+            turn = db.get(ChatTurn, claim.turn_id, with_for_update=True)
+            if not owns_lease(turn, claim, datetime.now(UTC)):
+                return False
+            db.add(ChatTurnEvent(turn_id=turn.id, seq=event_sequence(db, turn.id) + 1,
+                                 attempt_no=claim.attempt_no, event_type=kind, payload_json=payload))
+        return True
+
+    return publish
+
+
+def text_chunks(text, size=256):
+    for start in range(0, len(text), size):
+        yield text[start:start + size]
+
+
 def process_one(application, graph):
     engine = engine_for(application)
     claim = claim_one(engine)
     if claim is None:
         return False
     started = monotonic()
+    publish = event_publisher(engine, claim)
     try:
         snapshot = load_input(engine, claim)
         if snapshot is None:
             finalize(engine, claim, permanent_error="ACCOUNT_UNAVAILABLE")
             return True
         customer_id, state = snapshot
-        answer = graph.invoke(state, config={"configurable": {"thread_id": f"{claim.turn_id}:{claim.attempt_no}"}},
-                              context=ActorContext(application, customer_id))
-        if not (answer.get("answer") or answer.get("ticket_proposal")) or monotonic() - started > EXECUTION_BUDGET_SECONDS:
-            raise RuntimeError("Turn exceeded its budget or returned no reply")
+        if not publish("status", {"status": "running", "attempt": claim.attempt_no}):
+            return True
+        answer = None
+        nodes = 0
+        preview_tracking = False
+        for update in graph.stream(state, config={"configurable": {"thread_id": f"{claim.turn_id}:{claim.attempt_no}"}},
+                                   context=ActorContext(application, customer_id,
+                                                        lambda snapshot: publish("plan", {"planning": snapshot})),
+                                   stream_mode="updates"):
+            if monotonic() - started > EXECUTION_BUDGET_SECONDS:
+                raise RuntimeError("Turn exceeded its budget")
+            for name, delta in update.items():
+                if name == "router":
+                    trace = delta.get("trace") or {}
+                    preview_tracking = bool(delta.get("route", {}).get("exchange"))
+                    publish("plan", {"intents": trace.get("intents", []), "router": trace.get("router", "rules"),
+                                     "router_ms": trace.get("router_ms", 0),
+                                     "nodes": [{"node": node, "label": NODE_LABELS.get(node, node)}
+                                               for node in delta.get("remaining", [])],
+                                     "deferred": delta.get("deferred", [])})
+                elif name == "reply":
+                    answer = delta
+                else:
+                    nodes += 1
+                    entries = (delta.get("trace") or {}).get("nodes") or []
+                    node = entries[-1] if entries else {
+                        "node": name, "label": NODE_LABELS.get(name, name), "status": "OK", "elapsed_ms": 0}
+                    if name == "order" and preview_tracking and node["status"] == "OK":
+                        node = {**node, "preview": delta["results"][-1]["data"]["text"]}
+                    publish("node", node)
+        if answer is None or not (answer.get("answer") or answer.get("ticket_proposal")
+                                  or answer.get("action_proposal")):
+            raise RuntimeError("Turn returned no reply")
         answer["payload"].setdefault("trace", {}).update({
             "elapsed_ms": round((monotonic() - started) * 1000), "attempt": claim.attempt_no,
         })
+        if state["preference_revision"] is not None:
+            from ..preferences import extract_preferences
+
+            answer["preference_revision"] = state["preference_revision"]
+            answer["preference_updates"] = extract_preferences(state["text"])
         applied = finalize(engine, claim, answer=answer)
-        LOGGER.info("Text support turn %s attempt %s nodes=%s saved=%s elapsed_ms=%d", claim.turn_id, claim.attempt_no,
-                    len(answer["results"]), applied, (monotonic() - started) * 1000)
+        trace = answer["payload"]["trace"]
+        LOGGER.info("support_turn %s", json.dumps({
+            "turn_id": str(claim.turn_id), "attempt": claim.attempt_no, "queue_ms": claim.queued_ms,
+            "router": trace.get("router"), "router_ms": trace.get("router_ms"),
+            "nodes": [{key: node.get(key) for key in ("node", "status", "elapsed_ms")} for node in trace.get("nodes", [])],
+            "node_count": nodes, "ticket_written": bool(answer.get("ticket_proposal")) and applied,
+            "action": (answer.get("action_proposal") or {}).get("tool"),
+            "saved": applied, "elapsed_ms": round((monotonic() - started) * 1000),
+        }))
     except Exception as error:
         LOGGER.warning("Text support turn %s attempt %s failed (%s) elapsed_ms=%d", claim.turn_id, claim.attempt_no,
                        type(error).__name__, (monotonic() - started) * 1000)

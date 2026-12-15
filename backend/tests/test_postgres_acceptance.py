@@ -12,7 +12,7 @@ from app import create_app
 from app.chat import worker
 from app.conversation_graph.graph import build_graph
 from app.models import ChatTurn, Message, Ticket, TicketEvent
-from test_foundation import change, login
+from test_foundation import change, login, return_order_skus
 
 
 @pytest.fixture(scope="module")
@@ -21,7 +21,7 @@ def pg_app():
     if not url:
         pytest.skip("Set TEST_POSTGRES_URL to an isolated, migrated and seeded PostgreSQL database")
     application = create_app({"TESTING": True, "DATABASE_URL": url, "SECRET_KEY": "postgres-acceptance-key",
-                              "CHAT_MODEL": None, "CHAT_MODEL_API_KEY": None})
+                              "CHAT_MODEL": None, "CHAT_MODEL_API_KEY": None, "RAG_ENABLED": False})
     engine = application.extensions["db_engine"]
     assert engine.dialect.name == "postgresql"
     yield application
@@ -60,6 +60,25 @@ def status(client, turn_path):
 
 def timeline(client, path):
     return client.get(f"/api/v1{path}/messages").json["items"]
+
+
+def test_postgres_planner_reads_purchase_evidence_and_reports_tool_steps(pg_app):
+    from app.models import Order, OrderItem
+
+    engine = pg_app.extensions["db_engine"]
+    with Session(engine) as db:
+        category = db.scalar(select(OrderItem.category_snapshot).join(Order).where(
+            Order.order_no == "ORD003"
+        ).order_by(OrderItem.sku_snapshot).limit(1))
+    owner = signed_in(pg_app, "customer2")
+    path = conversation(owner)
+    turn_path, _ = submit(owner, path, f"之前买的{category}如果能换货就帮我换，不能换的话看看能不能退，另外推荐一款。")
+    execute(pg_app)
+    assert status(owner, turn_path)["status"] == "completed"
+    reply = timeline(owner, path)[-1]
+    assert "已定位" in reply["text"] or "找到多件" in reply["text"]
+    assert reply["payload"]["trace"]["planning"]["executed"][0] == "purchase"
+    assert all(block["type"] != "ticket" for block in reply["payload"]["blocks"])
 
 
 def test_postgres_concurrent_submit_keeps_one_turn_message_and_ticket(pg_app):
@@ -114,10 +133,15 @@ def test_postgres_recovers_interrupted_lease_and_fences_late_ticket_write(pg_app
     abandoned = worker.claim_one(engine)
     assert abandoned.turn_id == turn_id and abandoned.attempt_no == 1
     assert status(owner, turn_path)["status"] == "running"
+    publish = worker.event_publisher(engine, abandoned)
+    assert publish("plan", {"intents": ["abandoned-attempt"]})
     with Session(engine) as db, db.begin():
         db.get(ChatTurn, turn_id).lease_until = datetime.now(UTC) - timedelta(seconds=1)
 
     execute(pg_app)
+    assert not publish("delta", {"text": "stale-worker"})
+    recovered = owner.get("/api/v1" + turn_path + "/events", headers={"Last-Event-ID": "1"}).get_data(as_text=True)
+    assert '"attempt": 2' in recovered and "abandoned-attempt" not in recovered and "stale-worker" not in recovered
     stale = {"answer": "迟到的答复", "payload": {"blocks": [], "citations": []}, "context": {},
              "ticket_proposal": {"kind": "general", "summary": "迟到的建单提议"}}
     assert not worker.finalize(engine, abandoned, answer=stale)
@@ -130,6 +154,33 @@ def test_postgres_recovers_interrupted_lease_and_fences_late_ticket_write(pg_app
         assert db.scalar(select(func.count(TicketEvent.id)).where(TicketEvent.ticket_id == ticket_id)) == 1
         assert db.scalar(text("SELECT count(*) FROM support_graph.checkpoints WHERE thread_id = :thread"),
                          {"thread": f"{turn_id}:2"}) > 0
+
+
+@pytest.mark.parametrize(("service_kind", "item_index"), [("return", 0), ("exchange", 1)])
+def test_postgres_concurrent_after_sale_merges_two_conversations(pg_app, service_kind, item_index):
+    engine = pg_app.extensions["db_engine"]
+    owner = signed_in(pg_app, "customer2")
+    sku = return_order_skus(owner)[item_index]
+    action = "换货" if service_kind == "exchange" else "退货"
+    paths = [conversation(owner), conversation(owner)]
+    for path in paths:
+        submit(owner, path, f"帮我给 ORD003 的 {sku} 申请{action}")
+    claims = [worker.claim_one(engine), worker.claim_one(engine)]
+    assert len({claim.turn_id for claim in claims}) == 2
+    ready = Barrier(2)
+    answer = {"answer": "", "payload": {"blocks": [], "citations": []}, "context": {},
+              "ticket_proposal": {"kind": "after_sale", "order_no": "ORD003", "item_sku": sku,
+                                  "service_kind": service_kind, "summary": f"商品{action}"}}
+
+    def finish(claim):
+        ready.wait(timeout=10)
+        return worker.finalize(engine, claim, answer=answer)
+
+    with ThreadPoolExecutor(2) as pool:
+        assert all(pool.map(finish, claims))
+    numbers = [timeline(owner, path)[-1]["payload"]["blocks"][0]["ticket_no"] for path in paths]
+    assert numbers[0] == numbers[1]
+    assert owner.get(f"/api/v1/tickets/{numbers[0]}").json["return_case"]["service_kind"] == service_kind
 
 
 def test_postgres_rolls_back_ticket_when_writing_the_reply_fails(pg_app, monkeypatch):
@@ -162,6 +213,9 @@ def test_postgres_failed_turn_releases_conversation_for_a_fresh_attempt(pg_app):
     failed_path, failed_id = submit(owner, path, "转人工")
 
     class UnavailableGraph:
+        def stream(self, *_args, **_kwargs):
+            raise RuntimeError("Injected graph failure")
+
         def invoke(self, *_args, **_kwargs):
             raise RuntimeError("Injected graph failure")
 

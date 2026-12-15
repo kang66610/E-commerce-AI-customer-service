@@ -47,7 +47,9 @@ def test_router_reports_product_category_gap_and_unknown():
     product = route("推荐一款商品")
     assert product["intents"] == ["product"] and product["missing_fields"] == ["product_category"]
 
-    unknown = route("你好")
+    greeting = route("你好")
+    assert greeting["intents"] == ["smalltalk"] and greeting["policy_topic"] is None
+    unknown = route("火星天气怎么样")
     assert unknown["intents"] == ["unknown"] and unknown["policy_topic"] is None
 
 

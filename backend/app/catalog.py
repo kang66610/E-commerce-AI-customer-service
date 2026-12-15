@@ -2,7 +2,7 @@ from typing import Annotated, Literal
 
 from flask import abort
 from pydantic import Field, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import case, select
 
 from .db import get_db
 from .http import Input, filter_value, matching_text, page, search_pattern
@@ -79,7 +79,7 @@ def available_categories():
     return list(get_db().scalars(query))
 
 
-def recommend_products(category=None, term=None, max_price_cents=None, *, brand=None, attributes=None, limit=5):
+def recommend_products(category=None, term=None, max_price_cents=None, *, brand=None, attributes=None, preferred=None, limit=5):
     query = available_products()
     if category:
         query = query.where(Product.category == category)
@@ -91,8 +91,14 @@ def recommend_products(category=None, term=None, max_price_cents=None, *, brand=
         query = query.where(Product.price_cents <= max_price_cents)
     for key, value in (attributes or {}).items():
         query = query.where(Product.attributes_json[key].as_string() == value)
-    rows = get_db().scalars(query.order_by(Product.price_cents, Product.sku).limit(limit))
-    return [product_json(row) for row in rows]
+    preferred = preferred or {}
+    score = sum(case((Product.attributes_json[key].as_string().in_(options), 1), else_=0)
+                for key, options in preferred.items())
+    order = [score.desc()] if preferred else []
+    rows = get_db().scalars(query.order_by(*order, Product.price_cents, Product.sku).limit(limit))
+    return [product_json(row) | ({"matched_preferences": [
+        key for key, options in preferred.items() if (row.attributes_json or {}).get(key) in options
+    ]} if preferred else {}) for row in rows]
 
 
 def catalog_page(admin=False):

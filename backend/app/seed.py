@@ -74,6 +74,8 @@ KNOWLEDGE = (
 
 
 def seed_knowledge(db, editor_id, now):
+    from .rag import sync_chunks
+
     for key, topic, title, body, aliases, rule in KNOWLEDGE:
         if db.scalar(select(Article.id).where(Article.article_key == key)) is not None:
             continue
@@ -81,20 +83,26 @@ def seed_knowledge(db, editor_id, now):
         db.add(article)
         db.flush()
         effective = now - timedelta(days=90)
-        db.add(ArticleVersion(article_id=article.id, version_no=1, title=title, body=body,
-                              aliases_json=aliases, scope_json={}, return_rule_json=rule, status="published",
-                              editor_id=editor_id, published_at=effective, effective_from=effective))
+        version = ArticleVersion(article_id=article.id, version_no=1, title=title, body=body,
+                                 aliases_json=aliases, scope_json={}, return_rule_json=rule, status="published",
+                                 editor_id=editor_id, published_at=effective, effective_from=effective)
+        db.add(version)
+        db.flush()
+        sync_chunks(db, article, version)
     expired_key = "winter-offer"
     if db.scalar(select(Article.id).where(Article.article_key == expired_key)) is None:
         article = Article(article_key=expired_key, topic="promotion")
         db.add(article)
         db.flush()
         start = now - timedelta(days=180)
-        db.add(ArticleVersion(article_id=article.id, version_no=1, title="年货节满 500 减 80",
-                              body="活动已结束，当前下单不再享受该优惠，最终优惠以结算页为准。",
-                              aliases_json=["年货节", "过期优惠"], scope_json={}, return_rule_json=None,
-                              status="published", editor_id=editor_id, published_at=start,
-                              effective_from=start, effective_to=now - timedelta(days=30)))
+        version = ArticleVersion(article_id=article.id, version_no=1, title="年货节满 500 减 80",
+                                 body="活动已结束，当前下单不再享受该优惠，最终优惠以结算页为准。",
+                                 aliases_json=["年货节", "过期优惠"], scope_json={}, return_rule_json=None,
+                                 status="published", editor_id=editor_id, published_at=start,
+                                 effective_from=start, effective_to=now - timedelta(days=30))
+        db.add(version)
+        db.flush()
+        sync_chunks(db, article, version)
 
 
 @click.command("seed-demo")
@@ -165,7 +173,7 @@ def seed_demo():
             order = Order(order_no=order_no, customer_id=users[customer].id, status=order_status,
                           total_cents=sum(product.price_cents for product in selected), placed_at=placed_at)
             order.items = [
-                OrderItem(product_id=product.id, sku_snapshot=product.sku, name_snapshot=product.name,
+                OrderItem(product_id=product.id, sku_snapshot=product.sku, name_snapshot=product.name, category_snapshot=product.category,
                           quantity=1, unit_price_cents=product.price_cents)
                 for product in selected
             ]

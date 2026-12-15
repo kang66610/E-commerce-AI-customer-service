@@ -1,16 +1,21 @@
+from datetime import UTC, datetime
 from hashlib import sha256
 import json
+from time import monotonic, sleep
 from uuid import UUID
 
-from flask import Blueprint, Response, abort, g, request
+from flask import Blueprint, Response, abort, current_app, g, request, stream_with_context
 from pydantic import Field, model_validator
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from ..auth import require_roles
 from ..db import get_db
 from ..http import Input, read_input
-from ..models import ChatTurn, Conversation, ImageAttachment, Message, Ticket
+from ..models import ChatTurn, ChatTurnEvent, Conversation, ImageAttachment, Message, Ticket
 from ..orders import date_json
+from ..tickets.api import ticket_json
+from ..tickets.service import conversation_tickets
 from .images import InvalidImage, MAX_IMAGE_BYTES, normalize_image
 from .storage import append_message, get_active_turn
 
@@ -160,8 +165,7 @@ def messages(conversation_id):
             ticket_id = UUID(ticket_ref)
         except ValueError:
             abort(400, description="无效的工单编号。")
-        if get_db().scalar(select(Ticket.id).where(Ticket.id == ticket_id,
-                                                   Ticket.conversation_id == row.id)) is None:
+        if get_db().scalar(conversation_tickets(row.id, g.user.id).where(Ticket.id == ticket_id)) is None:
             abort(404, description="未找到该工单。")
         query = query.where(Message.ticket_id == ticket_id)
     rows = list(get_db().scalars(query.order_by(Message.seq).limit(limit + 1)))
@@ -172,6 +176,13 @@ def messages(conversation_id):
              for item in rows[:limit]]
     return {"items": items, "next_after_seq": items[-1]["seq"] if items else after_seq,
             "has_more": len(rows) > limit}
+
+
+@chat.get("/<uuid:conversation_id>/tickets")
+def linked_tickets(conversation_id):
+    row = find_conversation(conversation_id)
+    rows = get_db().scalars(conversation_tickets(row.id, g.user.id).order_by(Ticket.created_at.desc()))
+    return {"items": [ticket_json(ticket, detailed=True) for ticket in rows]}
 
 
 @chat.post("/<uuid:conversation_id>/turns")
@@ -212,3 +223,52 @@ def turn_detail(conversation_id, turn_id):
     if turn is None:
         abort(404, description="未找到该对话回合。")
     return turn_json(db, turn)
+
+
+@chat.get("/<uuid:conversation_id>/turns/<uuid:turn_id>/events")
+def turn_events(conversation_id, turn_id):
+    conversation = find_conversation(conversation_id)
+    engine = current_app.extensions["db_engine"]
+    with Session(engine) as db:
+        turn = db.scalar(select(ChatTurn).where(ChatTurn.id == turn_id, ChatTurn.conversation_id == conversation.id))
+        if turn is None:
+            abort(404, description="未找到该对话回合。")
+    try:
+        cursor = int(request.headers.get("Last-Event-ID") or request.args.get("after_seq", "0"))
+    except ValueError:
+        cursor = 0
+    # Release the request-scoped session so the long-lived stream does not hold a pooled connection.
+    get_db().close()
+
+    def generate():
+        last = max(cursor, 0)
+        previous_attempt = None
+        deadline = monotonic() + 120
+        heartbeat = monotonic()
+        while monotonic() < deadline:
+            with Session(engine) as db:
+                state = db.execute(select(ChatTurn.status, ChatTurn.error_code, ChatTurn.attempt_no, ChatTurn.lease_until)
+                                   .where(ChatTurn.id == turn_id)).one()
+                active = (state.status == "running" and state.lease_until is not None
+                          and state.lease_until.replace(tzinfo=state.lease_until.tzinfo or UTC) > datetime.now(UTC))
+                attempt = state.attempt_no if active or state.status == "completed" else 0
+                events = list(db.scalars(select(ChatTurnEvent).where(
+                    ChatTurnEvent.turn_id == turn_id, ChatTurnEvent.attempt_no == attempt, ChatTurnEvent.seq > last
+                ).order_by(ChatTurnEvent.seq).limit(60))) if attempt else []
+            if previous_attempt != attempt:
+                previous_attempt = attempt
+                yield f"event: attempt\ndata: {json.dumps({'attempt': attempt})}\n\n"
+            for event in events:
+                last = event.seq
+                yield f"id: {event.seq}\nevent: {event.event_type}\ndata: {json.dumps(event.payload_json, ensure_ascii=False)}\n\n"
+            if state.status in ("completed", "failed") and not events:
+                yield f"event: done\ndata: {json.dumps({'status': state.status, 'error_code': state.error_code})}\n\n"
+                return
+            if not events:
+                if monotonic() - heartbeat >= 15:
+                    heartbeat = monotonic()
+                    yield ": keep-alive\n\n"
+                sleep(0.12)
+
+    return Response(stream_with_context(generate()), mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})

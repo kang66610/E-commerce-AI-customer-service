@@ -25,7 +25,7 @@ async function csrfHeaders() {
   return { 'X-CSRF-Token': csrf_token }
 }
 
-export async function write<T>(path: string, method: 'POST' | 'PATCH' | 'PUT', values?: object) {
+export async function write<T>(path: string, method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', values?: object) {
   return api<T>(path, {
     method,
     headers: await csrfHeaders(),

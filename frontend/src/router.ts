@@ -15,6 +15,7 @@ export const router = createRouter({
       { path: 'customer', component: () => import('./views/CustomerOrdersView.vue'), meta: { roles: ['customer'], section: '我的', label: '我的订单' } },
       { path: 'customer/chat/:conversationId?', name: 'customer-chat', component: () => import('./views/ChatView.vue'), meta: { roles: ['customer'], section: '我的', label: '在线客服' } },
       { path: 'customer/help', component: () => import('./views/HelpView.vue'), meta: { roles: ['customer'], section: '我的', label: '帮助中心' } },
+      { path: 'customer/preferences', component: () => import('./views/CustomerPreferencesView.vue'), meta: { roles: ['customer'], section: '我的', label: '个性化偏好' } },
       { path: 'customer/products', redirect: '/products' },
     ] },
     { path: '/staff', component: WorkspaceShell, children: [
@@ -24,6 +25,7 @@ export const router = createRouter({
       { path: '', component: () => import('./views/ProductsView.vue'), props: { admin: true }, meta: { roles: ['admin'], section: '商品', label: '目录与库存' } },
       { path: 'orders', component: () => import('./views/AdminOrdersView.vue'), meta: { roles: ['admin'], section: '履约', label: '订单与物流' } },
       { path: 'knowledge', component: () => import('./views/KnowledgeView.vue'), meta: { roles: ['admin'], section: '知识库', label: 'FAQ 与政策' } },
+      { path: 'analytics', component: () => import('./views/AnalyticsView.vue'), meta: { roles: ['admin'], section: '数据', label: '经营数据看板' } },
     ] },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],

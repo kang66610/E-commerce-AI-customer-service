@@ -12,15 +12,21 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.security import generate_password_hash
 
 from .admin import admin
+from .analytics import analytics
 from .api import api
 from .auth import auth, check_csrf
 from .chat.api import chat
-from .evaluation import evaluate_support
+from .evaluation import evaluate_support, export_support_evidence, import_support_labels
 from .db import close_db, get_db
 from .knowledge import knowledge_admin
+from .preferences import preferences
+from .rag import reindex_kb
+from .rag_setup import setup_rag
 from .seed import seed_demo
+from .seed_operations import seed_operations
 from .store import store
 from .tickets.api import customer_tickets, staff_tickets
+from .tools import admin_tools
 from .vision_setup import setup_vision
 
 
@@ -36,7 +42,22 @@ def create_app(config=None):
         CHAT_MODEL_BASE_URL=os.environ.get("CHAT_MODEL_BASE_URL"),
         CHAT_MODEL_THINKING=os.environ.get("CHAT_MODEL_THINKING"),
         VISION_MODEL=os.environ.get("VISION_MODEL"),
+        EASYPOST_API_KEY=os.environ.get("EASYPOST_API_KEY"),
+        STRIPE_API_KEY=os.environ.get("STRIPE_API_KEY"),
         VISION_MODEL_DIR=os.environ.get("VISION_MODEL_DIR") or str(Path(__file__).resolve().parents[2] / ".runtime" / "vision-clip"),
+        RAG_ENABLED=os.environ.get("RAG_ENABLED", "1") != "0",
+        RAG_QUERY_REWRITE=os.environ.get("RAG_QUERY_REWRITE", "1") != "0",
+        RAG_LOG_ENABLED=True,
+        RAG_EMBEDDING_MODEL_DIR=os.environ.get("RAG_EMBEDDING_MODEL_DIR")
+        or str(Path(__file__).resolve().parents[2] / ".runtime" / "rag-bge-m3"),
+        RAG_RERANKER_MODEL_DIR=os.environ.get("RAG_RERANKER_MODEL_DIR")
+        or str(Path(__file__).resolve().parents[2] / ".runtime" / "rag-bge-reranker"),
+        RAG_TOP_K=20,
+        RAG_RRF_K=60,
+        RAG_RERANK_TOP_N=10,
+        RAG_MIN_RERANK_SCORE=0.25,
+        RAG_MIN_VECTOR_SCORE=0.3,
+        RAG_STALE_DAYS=180,
         SESSION_COOKIE_NAME="store_support_session",
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
@@ -57,14 +78,22 @@ def create_app(config=None):
     application.register_blueprint(auth)
     application.register_blueprint(api)
     application.register_blueprint(admin)
+    application.register_blueprint(analytics)
     application.register_blueprint(knowledge_admin)
+    application.register_blueprint(preferences)
     application.register_blueprint(chat)
     application.register_blueprint(customer_tickets)
     application.register_blueprint(staff_tickets)
+    application.register_blueprint(admin_tools)
     application.register_blueprint(store)
     application.cli.add_command(seed_demo)
+    application.cli.add_command(seed_operations)
     application.cli.add_command(evaluate_support)
+    application.cli.add_command(export_support_evidence)
+    application.cli.add_command(import_support_labels)
     application.cli.add_command(setup_vision)
+    application.cli.add_command(setup_rag)
+    application.cli.add_command(reindex_kb)
     from .chat.worker import run_worker
 
     application.cli.add_command(run_worker)

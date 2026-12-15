@@ -64,11 +64,6 @@ async function submit() {
             <span class="action-drop"><PhArrowRight :size="18" weight="bold" aria-hidden="true" /></span>
           </button>
         </form>
-        <div class="auth-hint">
-          <strong>演示账号</strong>
-          <span>顾客 customer1 · 客服 staff1 · 管理员 admin</span>
-          <span>密码 DemoShop!2026</span>
-        </div>
         <RouterLink class="auth-back" to="/">← 返回服务台</RouterLink>
       </div>
     </section>

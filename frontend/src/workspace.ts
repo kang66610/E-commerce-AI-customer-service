@@ -11,10 +11,14 @@ export type Shipment = {
   carrier: string; tracking_no: string; status: 'pending' | 'in_transit' | 'delivered' | 'exception';
   last_location: string | null; last_event_at: string | null; eta_at: string | null;
   delivered_at: string | null; synced_at: string;
+  source: string; tracker_id?: string | null; provider_mode?: string | null; stale?: boolean;
+  timeline?: { at: string; status: string | null; location: string | null }[];
 }
 export type Order = {
   id: string; order_no: string; status: 'processing' | 'shipped' | 'delivered' | 'cancelled';
   customer_name: string; placed_at: string; total_cents: number; shipment: Shipment | null;
+  paid_cents: number | null; discount_cents: number | null; payment_verified_at: string | null;
+  stripe_payment_id?: string | null;
   items: { sku: string; name: string; quantity: number; unit_price_cents: number }[];
 }
 

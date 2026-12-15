@@ -69,3 +69,4 @@ def test_reply_falls_back_to_the_template_when_the_model_fails():
 
     assert reply(state, broken)["answer"] == "包裹运输中。"
     assert reply(state, lambda _payload: "我帮你查到了。")["answer"] == "我帮你查到了。\n\n包裹运输中。"
+    assert reply(state, lambda _payload: "已经签收，退款也已到账。")["answer"] == "包裹运输中。"

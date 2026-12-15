@@ -13,7 +13,8 @@ from .catalog import ProductCreate, ProductPatch, catalog_page, product_json
 from .db import get_db
 from .http import Input, filter_value, page, read_input, search_pattern
 from .models import Order, OrderItem, Product, Shipment, User
-from .orders import serialize_order, serialize_shipment
+from .orders import serialize_order, serialize_shipment, utc_time
+from .providers import stripe_payment, tracker_snapshot
 
 
 admin = Blueprint("admin", __name__, url_prefix="/api/v1/admin")
@@ -99,9 +100,20 @@ class ShipmentInput(Input):
         return self
 
 
+class TrackerInput(Input):
+    tracker_id: str | None = Field(default=None, max_length=100, pattern=r"^trk_[A-Za-z0-9]+$")
+
+
+class PaymentInput(Input):
+    payment_reference: str = Field(max_length=100, pattern=r"^pi_[A-Za-z0-9]+$")
+
+
 def order_json(order):
     data = serialize_order(order)
     data.update(id=str(order.id), customer_name=order.customer.display_name, shipment=serialize_shipment(order.shipment))
+    data["stripe_payment_id"] = order.stripe_payment_id
+    if order.shipment:
+        data["shipment"]["tracker_id"] = order.shipment.tracker_id
     return data
 
 
@@ -155,7 +167,7 @@ def create_order():
     for item in payload.items:
         product = products[item.product_id]
         order.items.append(OrderItem(product_id=product.id, sku_snapshot=product.sku, name_snapshot=product.name,
-                                     quantity=item.quantity, unit_price_cents=product.price_cents))
+                                     category_snapshot=product.category, quantity=item.quantity, unit_price_cents=product.price_cents))
         order.total_cents += item.quantity * product.price_cents
     if order.total_cents > 2_000_000_000:
         abort(400, description="订单总额超过允许范围。")
@@ -194,10 +206,87 @@ def update_shipment(order_id):
         setattr(order.shipment, key, value)
     order.shipment.synced_at = datetime.now(UTC)
     order.shipment.source = "manual"
+    order.shipment.tracker_id = order.shipment.provider_mode = order.shipment.provider_updated_at = None
+    order.shipment.timeline_json = []
     if payload.status in {"in_transit", "exception"}:
         order.status = "shipped"
     elif payload.status == "delivered":
         order.status = "delivered"
         order.shipment.eta_at = None
     get_db().commit()
+    return order_json(order)
+
+
+@admin.post("/orders/<uuid:order_id>/shipment/sync")
+def sync_shipment(order_id):
+    payload = read_input(TrackerInput)
+    db = get_db()
+    order = find_order(order_id)
+    if order.shipment is None or order.status == "cancelled":
+        abort(409, description="请先保存该订单的运单号。")
+    tracker_id = payload.tracker_id or order.shipment.tracker_id
+    if tracker_id is None:
+        abort(400, description="请输入 EasyPost Tracker ID。")
+    if order.shipment.tracker_id not in (None, tracker_id):
+        abort(409, description="此运单已绑定另一个 Tracker。")
+    tracking_no = order.shipment.tracking_no
+    previous_sync = order.shipment.synced_at
+    db.rollback()
+    snapshot = tracker_snapshot(tracker_id, tracking_no)
+    order = find_order(order_id, lock=True)
+    shipment = order.shipment
+    if (not shipment or shipment.tracking_no != tracking_no or shipment.tracker_id not in (None, tracker_id)
+            or (shipment.tracker_id is None and shipment.synced_at != previous_sync)
+            or order.status == "cancelled"):
+        abort(409, description="同步期间订单运单已变更，请刷新后重试。")
+    if shipment.provider_mode and shipment.provider_mode != snapshot["provider_mode"]:
+        abort(409, description="运单的物流环境与已绑定记录不一致。")
+    if shipment.provider_updated_at and utc_time(shipment.provider_updated_at) > snapshot["provider_updated_at"]:
+        return order_json(order)
+    if shipment.provider_updated_at and utc_time(shipment.provider_updated_at) == snapshot["provider_updated_at"]:
+        shipment.synced_at = datetime.now(UTC)
+        db.commit()
+        return order_json(order)
+    status = snapshot["status"]
+    if (status != "delivered" and order.status == "delivered") or (status == "pending" and order.status == "shipped"):
+        abort(409, description="此轨迹会使已核实的订单状态倒退，请核对运单。")
+    if snapshot["delivered_at"] and snapshot["delivered_at"] > datetime.now(UTC):
+        abort(502, description="物流平台返回了未来的签收时间。")
+    for key, value in snapshot.items():
+        setattr(shipment, key, value)
+    shipment.source, shipment.tracker_id, shipment.synced_at = "easypost", tracker_id, datetime.now(UTC)
+    if status == "delivered":
+        order.status = "delivered"
+    elif status in ("in_transit", "exception"):
+        order.status = "shipped"
+    db.commit()
+    return order_json(order)
+
+
+@admin.post("/orders/<uuid:order_id>/payment")
+def verify_order_payment(order_id):
+    reference = read_input(PaymentInput).payment_reference
+    db = get_db()
+    find_order(order_id)
+    db.rollback()
+    payment = stripe_payment(reference)
+    order = find_order(order_id, lock=True)
+    metadata = payment.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = {}
+    paid = payment.get("amount_received")
+    discount = metadata.get("discount_cents", "0")
+    if (payment.get("id") != reference or payment.get("object") != "payment_intent"
+            or payment.get("status") != "succeeded" or payment.get("currency") != "cny"
+            or type(payment.get("livemode")) is not bool or metadata.get("order_no") != order.order_no
+            or type(paid) is not int or paid <= 0 or not isinstance(discount, str)
+            or not discount.isascii() or not discount.isdigit() or len(discount) > 10
+            or paid + int(discount) != order.total_cents):
+        abort(409, description="支付记录的订单、金额或币种与订单不一致。")
+    if order.stripe_payment_id and (order.stripe_payment_id != reference or order.paid_cents != paid
+                                    or order.discount_cents != int(discount) or order.payment_live != payment["livemode"]):
+        abort(409, description="订单已绑定不同的支付凭证。")
+    order.stripe_payment_id, order.paid_cents, order.discount_cents = reference, paid, int(discount)
+    order.payment_live, order.payment_verified_at = payment["livemode"], datetime.now(UTC)
+    db.commit()
     return order_json(order)

@@ -131,15 +131,15 @@
     }
   },
   {
-    "id": "unknown-input",
+    "id": "greeting-input",
     "message": "你好",
     "expected": {
-      "intents": ["unknown"],
+      "intents": ["smalltalk"],
       "order_no": null,
       "policy_topic": null,
       "missing_fields": [],
       "evidence": [],
-      "action": "menu"
+      "action": "greeting"
     }
   },
   {

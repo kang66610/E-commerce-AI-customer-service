@@ -101,6 +101,7 @@ async function logout() {
             {{ item.category }}<small>{{ item.count }}</small>
           </RouterLink>
           <RouterLink to="/customer/help" active-class="current">帮助中心</RouterLink>
+          <RouterLink v-if="user?.role === 'customer'" to="/customer/preferences" active-class="current">个性化偏好</RouterLink>
         </div>
       </nav>
     </div>
@@ -136,14 +137,12 @@ async function logout() {
       </div>
       <div>
         <h4>关于千姬</h4>
-        <span>演示店铺</span>
         <span>正品保障</span>
         <span>7 天无忧退货</span>
       </div>
     </div>
     <div class="store-inner footer-bottom">
       <span>© 2026 千姬商城</span>
-      <span>演示系统 · 非真实交易</span>
     </div>
   </footer>
 </template>
