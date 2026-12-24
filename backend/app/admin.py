@@ -13,8 +13,8 @@ from .catalog import ProductCreate, ProductPatch, catalog_page, product_json
 from .db import get_db
 from .http import Input, filter_value, page, read_input, search_pattern
 from .models import Order, OrderItem, Product, Shipment, User
-from .orders import serialize_order, serialize_shipment, utc_time
-from .providers import stripe_payment, tracker_snapshot
+from .orders import order_page, record_cancellation, serialize_order, serialize_shipment, utc_time
+from .providers import stripe_refund, stripe_payment, tracker_snapshot
 
 
 admin = Blueprint("admin", __name__, url_prefix="/api/v1/admin")
@@ -111,6 +111,7 @@ class PaymentInput(Input):
 def order_json(order):
     data = serialize_order(order)
     data.update(id=str(order.id), customer_name=order.customer.display_name, shipment=serialize_shipment(order.shipment))
+    data["cancel_refund_reference"] = order.cancel_refund_reference
     data["stripe_payment_id"] = order.stripe_payment_id
     if order.shipment:
         data["shipment"]["tracker_id"] = order.shipment.tracker_id
@@ -145,7 +146,7 @@ def orders():
     status = filter_value("status", ORDER_STATUSES)
     if status:
         query = query.where(Order.status == status)
-    rows, cursor = page(query, Order.order_no, descending=True)
+    rows, cursor = order_page(query)
     return {"items": [order_json(order) for order in rows], "next_cursor": cursor}
 
 
@@ -188,7 +189,7 @@ def update_order(order_id):
     if status != order.status:
         if order.status != "processing" or status != "cancelled":
             abort(409, description="仅待发货订单可以取消。发货和送达状态由物流更新。")
-        order.status = status
+        record_cancellation(order)
         get_db().commit()
     return order_json(order)
 
@@ -287,6 +288,46 @@ def verify_order_payment(order_id):
                                     or order.discount_cents != int(discount) or order.payment_live != payment["livemode"]):
         abort(409, description="订单已绑定不同的支付凭证。")
     order.stripe_payment_id, order.paid_cents, order.discount_cents = reference, paid, int(discount)
+    if order.status == "cancelled":
+        record_cancellation(order)
     order.payment_live, order.payment_verified_at = payment["livemode"], datetime.now(UTC)
+    db.commit()
+    return order_json(order)
+
+
+class CancelRefundInput(Input):
+    refund_reference: str = Field(max_length=100, pattern=r"^re_[A-Za-z0-9]+$")
+
+
+@admin.post("/orders/<uuid:order_id>/cancel-refund")
+def sync_cancel_refund(order_id):
+    reference = read_input(CancelRefundInput).refund_reference
+    db = get_db()
+    order = find_order(order_id)
+    if not order.cancel_refund_status:
+        abort(409, description="该订单没有取消退款记录。")
+    db.rollback()
+    receipt = stripe_refund(reference)
+    order = find_order(order_id, lock=True)
+    states = {"pending": "processing", "requires_action": "processing", "failed": "failed",
+              "canceled": "failed", "succeeded": "refunded"}
+    status = states.get(str(receipt.get("status")))
+    if (order.status != "cancelled" or not order.cancel_refund_status or not status
+            or not order.stripe_payment_id or order.payment_live is None
+            or receipt.get("id") != reference or receipt.get("object") != "refund"
+            or receipt.get("payment_intent") != order.stripe_payment_id
+            or receipt.get("currency") != "cny" or receipt.get("livemode") is not order.payment_live
+            or type(receipt.get("amount")) is not int or receipt["amount"] != order.paid_cents):
+        abort(409, description="退款凭证与原支付记录、环境或实付金额不一致。")
+    if order.cancel_refund_reference not in (None, reference) and order.cancel_refund_status != "failed":
+        abort(409, description="已有其他退款凭证，不能覆盖。")
+    if order.cancel_refund_status == "refunded" and status != "refunded":
+        abort(409, description="退款已完成，不能回退。")
+    if order.cancel_refund_status == "failed" and order.cancel_refund_reference == reference and status == "processing":
+        abort(409, description="退款已失败，请核实最新凭证。")
+    order.cancel_refund_status = status
+    order.cancel_refund_reference = reference
+    if status == "refunded" and not order.cancel_refunded_at:
+        order.cancel_refunded_at = datetime.now(UTC)
     db.commit()
     return order_json(order)

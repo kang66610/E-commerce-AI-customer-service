@@ -20,8 +20,10 @@ from .evaluation import evaluate_support, export_support_evidence, import_suppor
 from .db import close_db, get_db
 from .knowledge import knowledge_admin
 from .preferences import preferences
+from .quality import evaluate_rag, quality
 from .rag import reindex_kb
 from .rag_setup import setup_rag
+from .market import seed_market
 from .seed import seed_demo
 from .seed_operations import seed_operations
 from .store import store
@@ -38,10 +40,18 @@ def create_app(config=None):
         SECRET_KEY=os.environ.get("SECRET_KEY"),
         DEMO_PASSWORD=os.environ.get("DEMO_PASSWORD"),
         CHAT_MODEL=os.environ.get("CHAT_MODEL"),
+        CHAT_MODEL_CACHED_CNY_PER_M=os.environ.get("CHAT_MODEL_CACHED_CNY_PER_M"),
+        CHAT_MODEL_INPUT_CNY_PER_M=os.environ.get("CHAT_MODEL_INPUT_CNY_PER_M"),
+        CHAT_MODEL_OUTPUT_CNY_PER_M=os.environ.get("CHAT_MODEL_OUTPUT_CNY_PER_M"),
+        VISION_MODEL_CACHED_CNY_PER_M=os.environ.get("VISION_MODEL_CACHED_CNY_PER_M"),
+        VISION_MODEL_INPUT_CNY_PER_M=os.environ.get("VISION_MODEL_INPUT_CNY_PER_M"),
+        VISION_MODEL_OUTPUT_CNY_PER_M=os.environ.get("VISION_MODEL_OUTPUT_CNY_PER_M"),
         CHAT_MODEL_API_KEY=os.environ.get("CHAT_MODEL_API_KEY"),
         CHAT_MODEL_BASE_URL=os.environ.get("CHAT_MODEL_BASE_URL"),
         CHAT_MODEL_THINKING=os.environ.get("CHAT_MODEL_THINKING"),
         VISION_MODEL=os.environ.get("VISION_MODEL"),
+        ALLOW_REMOTE_IMAGES=os.environ.get("ALLOW_REMOTE_IMAGES") == "1",
+        MODEL_OFFLINE=os.environ.get("MODEL_OFFLINE") == "1",
         EASYPOST_API_KEY=os.environ.get("EASYPOST_API_KEY"),
         STRIPE_API_KEY=os.environ.get("STRIPE_API_KEY"),
         VISION_MODEL_DIR=os.environ.get("VISION_MODEL_DIR") or str(Path(__file__).resolve().parents[2] / ".runtime" / "vision-clip"),
@@ -68,6 +78,9 @@ def create_app(config=None):
     )
     if config:
         application.config.from_mapping(config)
+    if application.config["MODEL_OFFLINE"]:
+        application.config.update(CHAT_MODEL=None, CHAT_MODEL_API_KEY=None, VISION_MODEL=None,
+                                  RAG_QUERY_REWRITE=False, ALLOW_REMOTE_IMAGES=False)
     for name in ("SECRET_KEY", "DATABASE_URL"):
         if not application.config[name]:
             raise RuntimeError(f"Set {name} in the project .env or process environment.")
@@ -77,6 +90,8 @@ def create_app(config=None):
     application.teardown_appcontext(close_db)
     application.register_blueprint(auth)
     application.register_blueprint(api)
+    application.register_blueprint(quality)
+    application.cli.add_command(evaluate_rag)
     application.register_blueprint(admin)
     application.register_blueprint(analytics)
     application.register_blueprint(knowledge_admin)
@@ -87,6 +102,7 @@ def create_app(config=None):
     application.register_blueprint(admin_tools)
     application.register_blueprint(store)
     application.cli.add_command(seed_demo)
+    application.cli.add_command(seed_market)
     application.cli.add_command(seed_operations)
     application.cli.add_command(evaluate_support)
     application.cli.add_command(export_support_evidence)

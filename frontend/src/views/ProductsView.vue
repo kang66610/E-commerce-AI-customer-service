@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { askConfirm } from '../experience'
+import EmptyResult from '../components/EmptyResult.vue'
+import LoadingShape from '../components/LoadingShape.vue'
 import { computed, reactive, ref } from 'vue'
 import { write } from '../session'
 import { labels, messageFor, money, useListing, type Product } from '../workspace'
@@ -31,6 +34,9 @@ const attributesText = (product: Product) => Object.entries(product.attributes ?
 async function save() {
   const current = panel.value
   if (!current || saving.value) return
+  if (current !== 'new' && current.status === 'active' && form.status === 'inactive' && !await askConfirm({
+    title:'下架商品？',detail:current.name + ' 将从在售商品目录中移除。',action:'确认下架',danger:true
+  })) return
   formError.value = ''
   saving.value = true
   const attributes = Object.fromEntries(attributeRows.value
@@ -65,16 +71,16 @@ async function save() {
         <label v-if="admin"><span class="sr-only">商品状态</span><select v-model="filters.status" @change="listing.search"><option value="">全部状态</option><option value="active">在售</option><option value="inactive">已下架</option></select></label>
         <button class="button-secondary">搜索</button>
       </form>
-      <p v-if="error" class="error panel-body" role="alert">{{ error }}</p>
-      <p v-else-if="busy" class="panel-body muted" role="status">正在加载商品…</p>
-      <p v-else-if="!items.length" class="panel-body muted">暂无匹配商品。</p>
-      <div v-else-if="admin" class="table-scroll"><table>
+      <p v-if="error" class="error panel-body" role="alert">{{ error }} <button class="button-secondary" :disabled="busy" @click="listing.load()">重试</button></p>
+      <LoadingShape v-else-if="busy" kind="rows" label="正在加载商品…" />
+      <EmptyResult v-else-if="!items.length" text="暂无匹配商品。" :reset="Object.values(filters).some(Boolean)" @reset="listing.reset" />
+      <div v-else-if="admin" class="table-scroll"><table class="responsive-records">
         <thead><tr><th>商品</th><th>品类</th><th class="numeric">售价</th><th class="numeric">库存</th><th>状态</th><th><span class="sr-only">操作</span></th></tr></thead>
         <tbody><tr v-for="product in items" :key="product.sku">
-          <td><div class="cell-title"><span class="item-mark" aria-hidden="true">{{ product.category[0] }}</span><div><strong>{{ product.name }}</strong><small>{{ product.sku }}</small><small v-if="attributesText(product)" class="muted">{{ attributesText(product) }}</small></div></div></td>
-          <td>{{ product.category }}</td><td class="numeric">{{ money(product.price_cents) }}</td><td class="numeric">{{ product.stock_qty }}</td>
-          <td><span class="status" :data-state="product.status">{{ labels[product.status] }}</span></td>
-          <td><button class="button-text" :disabled="saving" :aria-label="`编辑 ${product.name}`" @click="edit(product)">编辑</button></td>
+          <td data-label="商品"><div class="cell-title"><span class="item-mark" aria-hidden="true">{{ product.category[0] }}</span><div><strong>{{ product.name }}</strong><small>{{ product.sku }}</small><small v-if="attributesText(product)" class="muted">{{ attributesText(product) }}</small></div></div></td>
+          <td data-label="品类">{{ product.category }}</td><td data-label="售价" class="numeric">{{ money(product.price_cents) }}</td><td data-label="库存" class="numeric">{{ product.stock_qty }}</td>
+          <td data-label="状态"><span class="status" :data-state="product.status">{{ labels[product.status] }}</span></td>
+          <td data-label="操作"><button class="button-text" :disabled="saving" :aria-label="`编辑 ${product.name}`" @click="edit(product)">编辑</button></td>
         </tr></tbody>
       </table></div>
       <div v-else class="product-list"><article v-for="product in items" :key="product.sku">

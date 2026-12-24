@@ -7,6 +7,8 @@ from time import monotonic
 from sqlalchemy import case, select
 from sqlalchemy.exc import SQLAlchemyError
 
+from ..tracing import span
+from .supervisor import authorize, expert
 from ..catalog import available_products, product_json
 from ..db import get_db
 from ..models import Order, OrderItem, Product
@@ -53,9 +55,9 @@ def planner(content, context, categories):
             return Goal(**pending["goal"], selected=tuple(selection))
     exchange = "换货" in content
     conditional = contains(content, ("如果", "要是", "假如", "能换就", "能换货就", "可以换就"))
-    prior_purchase = contains(content, ("上周", "本周", "之前买", "最近买", "前几天买"))
+    prior_purchase = contains(content, ("上周", "本周", "上次买", "之前买", "最近买", "前几天买"))
     recommend = contains(content, ("推荐", "替代款", "换个型号"))
-    after_sale = exchange or "退货" in content
+    after_sale = exchange or contains(content, ("退货", "能不能退", "可以退吗"))
     if not ((conditional and exchange) or (prior_purchase and after_sale and recommend)):
         return None
     # These utterances belong to the read-only policy path.
@@ -112,15 +114,18 @@ def compare_products(goal, purchase):
 
 def execute_task(name, customer_id, goal, evidence, turn_id=None, timeout_ms=None):
     if name == "purchase":
+        authorize("query_purchase_history")
         return read_tool("query_purchase_history", customer_id, {
             "period": goal.period, "category": goal.category, "selected": tuple(goal.selected) if goal.selected else None,
         }, turn_id=turn_id, timeout_ms=timeout_ms, allow_retry=False)
     purchase = evidence.get("item")
     if name == "alternatives":
+        authorize("compare_products")
         return read_tool("compare_products", customer_id, {
             "category": goal.category, "purchase": purchase, "higher_price": goal.higher_price, "budget_cents": goal.budget_cents,
         }, turn_id=turn_id, timeout_ms=timeout_ms, allow_retry=False)
     if name in {"exchange_eligibility", "return_eligibility"} and purchase:
+        authorize("check_" + name)
         return read_tool("check_" + name, customer_id, {
             "order_no": purchase["order_no"], "sku": purchase["sku_snapshot"],
         }, turn_id=turn_id, timeout_ms=timeout_ms, allow_retry=False)
@@ -196,7 +201,10 @@ def run_plan(goal, customer_id, progress=None, turn_id=None):
         update(task, "running")
         db = get_db()
         try:
-            evidence[task] = verifier(task, execute_task(task, customer_id, goal, evidence, turn_id, remaining_ms))
+            role = "eligibility" if task.endswith("_eligibility") else task
+            with expert(role), span("delegate." + task) as event:
+                evidence[task] = verifier(task, execute_task(task, customer_id, goal, evidence, turn_id, remaining_ms))
+                event["status"] = "OK" if evidence[task] is not None else "UNAVAILABLE"
         except ToolError:
             evidence[task] = None
         except SQLAlchemyError:

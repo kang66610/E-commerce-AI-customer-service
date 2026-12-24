@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import ThemePicker from "../components/ThemePicker.vue"
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { PhBookOpen, PhChartLineUp, PhHeadset, PhPackage, PhSignOut, PhTruck } from '@phosphor-icons/vue'
+import { PhActivity, PhBookOpen, PhChartLineUp, PhHeadset, PhPackage, PhSignOut, PhTruck } from '@phosphor-icons/vue'
 import { vGlassTrack } from '../glass/track'
 import { roleHome, roleName, signOut, user } from '../session'
 import { messageFor } from '../workspace'
@@ -12,6 +13,7 @@ const busy = ref(false)
 const error = ref('')
 const workLinks = [
   { to: '/admin/analytics', title: '数据看板', icon: PhChartLineUp },
+  { to: '/admin/quality', title: '客服质量', icon: PhActivity },
   { to: '/admin', title: '商品管理', icon: PhPackage },
   { to: '/admin/orders', title: '订单与物流', icon: PhTruck },
   { to: '/admin/knowledge', title: 'FAQ 与政策', icon: PhBookOpen },
@@ -55,6 +57,7 @@ async function logout() {
       <header class="app-topbar">
         <p class="breadcrumb">{{ route.meta.section }} <span aria-hidden="true">/</span> {{ route.meta.label }}</p>
         <div class="topbar-actions">
+          <ThemePicker />
           <span v-if="user" class="topbar-meta">{{ roleName[user.role] }}</span>
           <button class="button-text" :disabled="busy" @click="logout"><PhSignOut :size="18" aria-hidden="true" />退出登录</button>
         </div>

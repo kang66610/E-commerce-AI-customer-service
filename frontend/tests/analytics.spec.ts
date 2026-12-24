@@ -9,7 +9,12 @@ test('the admin dashboard refreshes live numbers and exports the filtered report
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await page.getByRole('link', { name: '数据看板' }).click()
   await expect(page.getByRole('heading', { name: '经营数据看板' })).toBeVisible()
-  const ready = page.waitForResponse(response => response.url().includes('/admin/analytics?') && response.ok())
+  const ready = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    if (!url.pathname.endsWith('/admin/analytics') || !response.ok()) return false
+    const { start, end } = Object.fromEntries(url.searchParams)
+    return Date.parse(end) - Date.parse(start) === 6 * 86400000
+  })
   await page.getByRole('button', { name: '近 7 天' }).click()
   const { summary } = await (await ready).json()
   await expect(page.getByRole('heading', { name: '经营趋势' })).toBeVisible()

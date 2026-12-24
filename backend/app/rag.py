@@ -12,9 +12,11 @@ import click
 from flask import current_app
 from flask.cli import with_appcontext
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from .db import get_db
+from .privacy import redact
+from .tracing import measured, span
 from .embeddings import EMBEDDING_DIM, embed_query, embed_texts, rerank, status as embedding_status
 from .models import Article, ArticleVersion, KbChunk, KbRetrievalLog
 
@@ -153,6 +155,7 @@ def reciprocal_rank_fusion(lists, k=60):
     return scores
 
 
+@measured("rewrite")
 def rewrite_query(question, recent=None):
     model = config("CHAT_MODEL")
     key = config("CHAT_MODEL_API_KEY")
@@ -163,21 +166,24 @@ def rewrite_query(question, recent=None):
 
         from .model_options import chat_options
 
-        history = "\n".join(f"{row['role']}: {row['text']}" for row in (recent or [])[-4:])
+        history = "、".join(dict.fromkeys(word for row in (recent or [])[-4:]
+                            for word in ("退货", "换货", "优惠", "配送", "物流", "发票", "保修")
+                            if word in (row.get("text") or "")))
         chain = ChatOpenAI(**chat_options(current_app.config, "CHAT_MODEL", timeout=4, max_tokens=80))
         message = chain.invoke([
-            ("system", "把顾客的客服问题改写为一条独立的检索查询。保留订单号、品类、政策主题和关键限定词；"
+            ("system", "把顾客的客服问题改写为一条独立的检索查询。保留品类、政策主题和关键限定词；"
                        "不要回答问题，不要编造信息。只输出查询本身，不超过 60 个汉字。"),
-            ("human", f"最近对话：\n{history}\n\n当前问题：{question[:500]}"),
+            ("human", f"最近对话：\n{history}\n\n当前问题：{redact(question)[:500]}"),
         ])
         content = getattr(message, "content", "")
         rewritten = content.strip().strip('“”"') if isinstance(content, str) else ""
-        return rewritten[:120] or question
+        return redact(rewritten)[:120] or question
     except Exception as error:  # noqa: BLE001 - rewrite is optional
         LOGGER.warning("RAG query rewrite unavailable (%s)", type(error).__name__)
         return question
 
 
+@measured("candidates")
 def _candidate_rows(moment, topics, category):
     query = (select(Article, ArticleVersion, KbChunk)
              .join(ArticleVersion, ArticleVersion.article_id == Article.id)
@@ -188,11 +194,14 @@ def _candidate_rows(moment, topics, category):
         query = query.where(or_(scope.is_(None), scope == category))
     if topics:
         query = query.where(Article.topic.in_(topics))
-    return list(get_db().execute(query.limit(2000)))
+    # Score every eligible chunk without loading full documents or vectors.
+    return list(get_db().execute(query.options(defer(KbChunk.embedding), defer(ArticleVersion.body))))
 
 
+@measured("vector")
 def _vector_ranking(query_text, moment, topics, category, limit, chunk_ids):
-    vector = embed_query(query_text)
+    with span("embedding"):
+        vector = embed_query(query_text)
     if vector is None:
         return {}, 0
     started = monotonic()
@@ -242,13 +251,13 @@ def _legacy_retrieval(question, topics, category, moment, started, turn_id, debu
     from .knowledge import retrieve_faq
 
     legacy = retrieve_faq(question, topics, category, moment)
-    meta = {"rewritten_query": question, "filters": {"topics": topics, "category": category},
+    meta = {"rewritten_query": redact(question), "filters": {"topics": topics, "category": category},
             "mode": "legacy", "hit": bool(legacy), "decision": "answered" if legacy else "no_evidence",
             "timings": {"total_ms": round((monotonic() - started) * 1000)},
             "candidates": {"bm25": [], "vector": [], "rrf": [], "rerank": []}}
     items = [{**row, "score": 0.0, "scores": {}} for row in legacy]
     if log:
-        _log_retrieval(turn_id=turn_id, query=question[:2000], rewritten_query=None,
+        _log_retrieval(turn_id=turn_id, query=redact(question)[:2000], rewritten_query=None,
                        topic=topics[0] if topics else None, category=category or None, mode="legacy",
                        hit=meta["hit"], evidence_count=len(items), top_score=None, rerank_score=None,
                        decision=meta["decision"], latency_ms=meta["timings"]["total_ms"], bm25_ms=0,
@@ -257,8 +266,31 @@ def _legacy_retrieval(question, topics, category, moment, started, turn_id, debu
     return items, meta
 
 
+# Expand only explicit intents. Unrelated questions with shared keywords must still be rejected.
+EXPANSIONS = (
+    ("return", r"(?:七天|7天|无理由|退货).{0,8}(?:从哪天|怎么算|从什么时间|从什么时候|几天内|多久内)", "签收后几天内可以申请退货？"),
+    ("return", r"(?:退货|寄回).{0,8}(?:准备|材料|带什么|包装|配件)", "签收后如何申请退货？需要准备哪些材料和包装？"),
+    ("return", r"(?:怎么|如何|怎样)(?:申请)?退(?:回去|回|货|掉)", "签收后如何申请退货？"),
+    ("promotion", r"(?:有(?:什么|哪些)优惠|最近有什么活动|有什么折扣|有什么满减|优惠活动有哪些)", "当前会员有哪些优惠和满减活动？"),
+    ("account", r"(?:订单.{0,6}(?:找不到|不见了|看不到)|(?:找不到|看不到).{0,5}订单)", "为什么没有看到我的订单？"),
+)
+
+
+def focus_query(question, topics):
+    if re.search(r"退款|运费|换货|保修|发票|叠加|过期|兑换|例外|不支持|定制|拆封|生鲜|激活|质量", question):
+        return None
+    for topic, pattern, canonical in EXPANSIONS:
+        if topics and topics != [topic]:
+            continue
+        for clause in re.split(r"[，,。！？?；;\n]", question):
+            if re.search(pattern, clause):
+                return canonical
+    return None
+
+
+@measured("retrieval")
 def retrieve_knowledge(question, topics=None, category="", recent=None, turn_id=None, debug=False,
-                       log=True, moment=None):
+                       log=True, moment=None, *, remote_rewrite=True):
     """Return ranked evidence plus pipeline metadata. Falls back to lexical retrieval."""
     started = monotonic()
     moment = moment or datetime.now(UTC)
@@ -266,12 +298,13 @@ def retrieve_knowledge(question, topics=None, category="", recent=None, turn_id=
     category = (category or "").strip()
     if not config("RAG_ENABLED", True):
         return _legacy_retrieval(question, topics, category, moment, started, turn_id, debug, log)
-    rewritten = rewrite_query(question, recent)
+    focused = focus_query(question, topics)
+    rewritten = focused or (rewrite_query(question, recent) if remote_rewrite else question)
     rows = _candidate_rows(moment, topics, category)
     if not rows:
         return _legacy_retrieval(question, topics, category, moment, started, turn_id, debug, log)
 
-    meta = {"rewritten_query": rewritten, "filters": {"topics": topics, "category": category},
+    meta = {"rewritten_query": redact(rewritten), "filters": {"topics": topics, "category": category},
             "mode": "lexical", "hit": False, "decision": "no_evidence", "timings": {},
             "candidates": {"bm25": [], "vector": [], "rrf": [], "rerank": []}}
     chunk_ids = [chunk.id for _, _, chunk in rows]
@@ -279,13 +312,16 @@ def retrieve_knowledge(question, topics=None, category="", recent=None, turn_id=
     documents = [f"{version.title}\n{' '.join(version.aliases_json or [])}\n{chunk.heading or ''}\n{chunk.body}"
                  for _, version, chunk in rows]
     bm25_started = monotonic()
-    bm25_scores = BM25(documents).scores(rewritten)
+    with span("bm25"):
+        bm25_scores = BM25(documents).scores(rewritten)
     bm25_ms = round((monotonic() - bm25_started) * 1000)
     bm25_rank = sorted(zip(chunk_ids, bm25_scores), key=lambda item: -item[1])
     bm25_top = [(row_id, score) for row_id, score in bm25_rank[:config("RAG_TOP_K", 20)] if score > 0]
 
     vector_scores, vector_ms = _vector_ranking(rewritten, moment, topics, category,
                                                config("RAG_TOP_K", 20), chunk_ids)
+    # Concurrent publication can change the eligible set between statements.
+    vector_scores = {key: value for key, value in vector_scores.items() if key in lookup}
     vector_top = sorted(vector_scores.items(), key=lambda item: -item[1])
 
     fused = reciprocal_rank_fusion([[row_id for row_id, _ in bm25_top],
@@ -295,8 +331,13 @@ def retrieve_knowledge(question, topics=None, category="", recent=None, turn_id=
 
     rerank_started = monotonic()
     shortlist = fused_top[:config("RAG_RERANK_TOP_N", 10)]
-    rerank_scores = rerank(rewritten, [f"{lookup[row_id][1].title}\n{lookup[row_id][2].body[:1200]}"
-                                       for row_id, _ in shortlist]) if shortlist else None
+    with span("rerank"):
+        passages = []
+        for row_id, _ in shortlist:
+            _, version, chunk = lookup[row_id]
+            aliases = " ".join(version.aliases_json or [])
+            passages.append(f"{version.title} {aliases}\n{chunk.body[:1200]}")
+        rerank_scores = rerank(rewritten, passages) if passages else None
     rerank_ms = round((monotonic() - rerank_started) * 1000)
     scored = []
     if rerank_scores:
@@ -311,7 +352,9 @@ def retrieve_knowledge(question, topics=None, category="", recent=None, turn_id=
                     (vector_scores.get(row_id, 0) >= threshold or any(row_id == key for key, _ in bm25_top))]
 
     items, seen = [], set()
-    for row_id, score, rrf_score in accepted[:3]:
+    for row_id, score, rrf_score in accepted:
+        if len(items) == 3:
+            break
         article, version, chunk = lookup[row_id]
         if article.article_key in seen:
             continue
@@ -326,7 +369,14 @@ def retrieve_knowledge(question, topics=None, category="", recent=None, turn_id=
                        "rerank": round(score, 4) if rerank_scores else None},
         })
     meta.update({
-        "mode": mode, "hit": bool(items), "decision": "answered" if items else "no_evidence",
+        "diagnostics": {
+            "reason": "answered" if items else ("below_threshold" if shortlist else "no_candidates"),
+            "candidates": len(fused_top), "reranked": bool(rerank_scores),
+            "best_article": lookup[scored[0][0]][0].article_key if scored else None,
+            "best_score": round(scored[0][1], 5) if rerank_scores and scored else None,
+            "threshold": config("RAG_MIN_RERANK_SCORE", 0.25) if rerank_scores else None,
+        },
+        "focused": bool(focused), "mode": mode, "hit": bool(items), "decision": "answered" if items else "no_evidence",
         "timings": {"bm25_ms": bm25_ms, "vector_ms": vector_ms, "rerank_ms": rerank_ms,
                     "total_ms": round((monotonic() - started) * 1000)},
     })
@@ -342,7 +392,7 @@ def retrieve_knowledge(question, topics=None, category="", recent=None, turn_id=
             "rerank": brief([(row_id, score) for row_id, score, _ in scored[:10]]),
         }
     if log:
-        _log_retrieval(turn_id=turn_id, query=question[:2000], rewritten_query=rewritten[:2000],
+        _log_retrieval(turn_id=turn_id, query=redact(question)[:2000], rewritten_query=redact(rewritten)[:2000],
                        topic=topics[0] if topics else None, category=category or None, mode=mode,
                        hit=bool(items), evidence_count=len(items),
                        top_score=items[0]["score"] if items else None,

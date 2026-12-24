@@ -1,11 +1,12 @@
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from flask import abort, request
+from sqlalchemy import select, tuple_
 from sqlalchemy.orm import selectinload
 
 from .db import get_db
-from .http import page, search_pattern
+from .http import search_pattern
 from .models import Order, OrderItem, Shipment
 
 
@@ -19,17 +20,46 @@ def utc_time(value: datetime) -> datetime:
     return value.replace(tzinfo=value.tzinfo or UTC).astimezone(UTC)
 
 
+def order_page(query):
+    # Keep the public cursor as an order number, including for legacy records.
+    limit = request.args.get("limit", 20, type=int)
+    cursor = request.args.get("cursor", "")
+    if not 1 <= limit <= 100 or len(cursor) > 40:
+        abort(400, description="无效的订单分页参数。")
+    if cursor:
+        placed = get_db().scalar(query.with_only_columns(Order.placed_at).where(Order.order_no == cursor))
+        if placed is None:
+            abort(400, description="请刷新订单列表。")
+        query = query.where(tuple_(Order.placed_at, Order.order_no) < (placed, cursor))
+    rows = list(get_db().scalars(query.order_by(Order.placed_at.desc(), Order.order_no.desc()).limit(limit + 1)))
+    return rows[:limit], rows[limit - 1].order_no if len(rows) > limit else None
+
+
 def list_orders(customer_id: UUID):
     query = (select(Order).options(selectinload(Order.items))
              .where(Order.customer_id == customer_id, search_pattern(Order.order_no)))
-    rows, cursor = page(query, Order.order_no, descending=True)
+    rows, cursor = order_page(query)
     return {"items": [serialize_order(order) for order in rows], "next_cursor": cursor}
+
+
+def cancellation_message(status):
+    return "订单已取消。" + {"pending": "已登记待退款，请在我的订单查看进度。",
+                         "processing": "原支付渠道退款处理中。", "refunded": "已核验全额退款成功。",
+                         "failed": "退款失败，请联系人工客服复核。"}.get(status, "如已付款，请联系人工核验。")
+
+
+def record_cancellation(order):
+    order.status = "cancelled"
+    if (order.paid_cents or 0) > 0 and not order.cancel_refund_status:
+        order.cancel_refund_status = "pending"
 
 
 def serialize_order(order: Order) -> dict:
     return {
         "order_no": order.order_no,
         "status": order.status,
+        "cancel_refund_status": order.cancel_refund_status,
+        "cancel_refunded_at": date_json(order.cancel_refunded_at),
         "placed_at": date_json(order.placed_at),
         "total_cents": order.total_cents,
         "paid_cents": order.paid_cents,

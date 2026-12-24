@@ -30,7 +30,7 @@ npm.cmd ci
 Pop-Location
 ```
 
-新库应到达迁移 `0016`。启用知识库向量检索前，数据库账号需要能执行 `CREATE EXTENSION vector`（迁移 `0016` 会自动尝试）。两个初始化命令可以重复运行。`seed-demo` 提供基础账号、商品目录、四笔基础订单和知识库。`seed-operations` 追加 90 笔相互关联的经营订单及配送、客服、工单、售后和评测记录。已有数据库先停止 API 和 Worker，执行 `alembic upgrade head` 后再启动。
+新库应到达迁移 `0018`。启用知识库向量检索前，数据库账号需要能执行 `CREATE EXTENSION vector`（迁移 `0016` 会自动尝试）。两个初始化命令可以重复运行。`seed-demo` 提供基础账号、商品目录、四笔基础订单和知识库。`seed-operations` 追加 90 笔相互关联的经营订单及配送、客服、工单、售后和评测记录。已有数据库先停止 API 和 Worker，执行 `alembic upgrade head` 后再启动。
 
 ### 2. 启动三个进程
 
@@ -88,41 +88,32 @@ npm.cmd run dev
 
 在已经运行多日的数据库里演示退货时，如果 `ORD003` 的签收时间已超出政策窗口，可以用管理员为 `customer2` 新建订单，在物流表单将状态设为「已送达」并填写当日签收时间，然后使用新订单号演示。
 
-本地路由是默认模式。需要启用模型辅助识别和回复导语时，在 `.env` 配置 `CHAT_MODEL` 与 `CHAT_MODEL_API_KEY`，如使用兼容接口再设置 `CHAT_MODEL_BASE_URL`，随后重启 worker。外部模型接收当前顾客文本和候选商品品类，文本中的订单号会先被替换。商品价格、库存、物流和政策正文由业务数据生成。模型缺失、超时或返回错误时使用本地路由和模板回复。
+本地路由是默认模式。需要启用模型辅助识别和回复导语时，在 `.env` 配置 `CHAT_MODEL` 与 `CHAT_MODEL_API_KEY`，如使用兼容接口再设置 `CHAT_MODEL_BASE_URL`，随后重启 worker。路由请求先替换可识别的订单号、电话、邮箱、姓名和地址。回复导语仅发送意图和执行状态。检索改写从历史消息提取限定的主题词，检索日志会脱敏。规则不能覆盖任意格式的个人信息。需要完全禁止外部模型调用时，在 API 和 Worker 设置 `MODEL_OFFLINE=1` 并重启。外部图片识别默认关闭，开启后图片内容可能包含个人信息。商品价格、库存、物流和政策正文由业务数据生成。模型缺失、超时或返回错误时使用本地路由和模板回复。
 
 MiMo 可通过 `CHAT_MODEL_THINKING=disabled` 关闭思考模式，设置为 `enabled` 可开启。留空时使用模型默认配置。修改后重启 worker。 [MiMo 思考模式文档](https://mimo.mi.com/docs/en-US/quick-start/usage-guide/other/deep-thinking)
 
 ## 空库回归
 
-创建独立的本机 PostgreSQL 空库，例如使用 `createdb -h 127.0.0.1 -p 55432 -U support_demo support_check`。在 `backend/` 执行下列命令。故障注入用例会直接控制回合的认领和执行，在开启检查库的常驻 worker 前运行。
+在项目根目录执行。先安装后端开发依赖和前端依赖，并准备好带 pgvector 的 PostgreSQL、Edge 和本地模型。脚本默认使用 `.runtime/postgres/embedded_postgres/pginstall`，也可用 `--pg-home` 指定带 bin、lib 和 share 的安装目录。只在本地回环地址启动临时集群。PostgreSQL 专项和浏览器测试分别迁移、初始化独立数据库，测试进程退出后清理集群。浏览器测试使用本地路由。存在 `.runtime/vision-samples/keyboard.jpg` 时自动执行图片测试，也可以指定 `TEST_VISION_IMAGE`。
 
 ```powershell
-$env:DATABASE_URL = 'postgresql+psycopg://support_demo:support_demo@127.0.0.1:55432/support_check'
-$env:TEST_POSTGRES_URL = $env:DATABASE_URL
-..\.venv\Scripts\python.exe -m alembic upgrade head
-..\.venv\Scripts\python.exe -m alembic current
-..\.venv\Scripts\python.exe -m alembic check
-..\.venv\Scripts\python.exe -m flask --app app:create_app seed-demo
-..\.venv\Scripts\python.exe -m flask --app app:create_app seed-demo
-New-Item -ItemType Directory -Path '..\.runtime' -Force | Out-Null
-$testTemp = Join-Path (Resolve-Path '..\.runtime').Path ('pytest-' + [Guid]::NewGuid().ToString('N'))
-..\.venv\Scripts\python.exe -m pytest -q --basetemp $testTemp
+$env:MODEL_OFFLINE = '1'
+$env:TEST_BROWSER_CHANNEL = 'msedge'
+$testTemp = Join-Path (Resolve-Path '.runtime').Path ('pytest-' + [Guid]::NewGuid().ToString('N'))
+.\.venv\Scripts\python.exe -m pytest -q backend/tests --ignore=backend/tests/test_postgres_acceptance.py --basetemp $testTemp
+.\.venv\Scripts\python.exe scripts/acceptance.py
 ```
 
-使用同一个 `DATABASE_URL`，在两个终端分别启动检查库的 Flask 和 worker。Flask 启动命令使用 `--port 5002`。worker 使用 `run-worker --local-routing`，保证文本回归使用本地路由。然后在 `frontend/` 启动检查用的 Vite。
+`--suite postgres` 和 `--suite browser` 可以分别复测。手动运行 PostgreSQL 专项时只给 `TEST_POSTGRES_URL` 传入专用验收库，浏览器测试需使用另一个新库。两组测试会修改相同的演示订单。
 
-```powershell
-$env:API_PROXY_TARGET = 'http://127.0.0.1:5002'
-npm.cmd run dev -- --port 5174
-```
+前端类型检查和生产构建在 `frontend/` 执行 `npm.cmd run build`。手动浏览器回归在独立空库执行迁移和 `seed-demo`，仅为此库启动 API 与常驻 Worker。用 `API_PROXY_TARGET` 指向该 API，启动前端后设置 `TEST_BASE_URL` 并运行 `npm.cmd run test:e2e -- --workers=1`。
 
-另开 `frontend/` 终端构建并运行浏览器测试。已有 Edge 时设置 `$env:TEST_BROWSER_CHANNEL = 'msedge'`，默认 Chromium 可用 `npx.cmd playwright install chromium` 安装。
+## 生产运行检查
 
-```powershell
-$env:TEST_BASE_URL = 'http://127.0.0.1:5174'
-npm.cmd run build
-npm.cmd run test:e2e -- --workers=1
-```
+- `GET /api/v1/health` 检查 API 和数据库。`GET /api/v1/health/workers` 报告在线进程、积压和租约状态。常驻 Worker 每轮任务之间约每 10 秒更新一次。70 秒无心跳、队列等待达到 60 秒或存在过期租约时返回 503 和告警代码，管理员看板同步提示。可将该接口接入外部告警系统。
+- 聊天页的转人工按钮直接请求 `POST /api/v1/conversations/{id}/handoff`。API 在同一事务内终止未完成回合、清除待确认操作并创建或复用人工工单。即使 Worker 停止，已登录顾客仍可向人工提交问题。
+- 取消订单、修改地址和申请退款需要确认卡片或完整确认短语。确认仅对对应会话的上一条提示和订单版本有效，15 分钟后过期。普通“确认”不能授权这三种操作。
+- 已核验付款的订单取消后进入待退款。管理员先核对原支付渠道是否已有退款，防止重复退款。在支付平台处理后，到订单详情录入 Stripe Refund ID。系统只查询并核对回执，不发起真实扣款或退款。取消后补录支付也会进入待退款。迁移 0017 将历史已取消且有实付金额的订单标为待核验，需核实历史回执。只有全额退款成功才记入经营报表。
 
 浏览器用例覆盖三种账号、运营维护、顾客对话和完整工单流程，并模拟服务已接收请求但浏览器丢失响应。PostgreSQL 专项用例覆盖重复提交、跨账号访问、过期租约回收、迟到写入、建单后写回复失败回滚，以及重试耗尽后重新发送。运行普通 `pytest -q` 时使用 SQLite 完成轻量测试，设置 `TEST_POSTGRES_URL` 会同时执行 PostgreSQL 专项测试。
 
@@ -167,7 +158,7 @@ Push-Location backend
 Pop-Location
 ```
 
-安装完成后重启 Flask 和 `run-worker`。本地模型默认放在 `.runtime/vision-clip`，也可以通过 `.env` 的 `VISION_MODEL_DIR` 指定。使用 MiMo 时，将 `VISION_MODEL` 设为 `mimo-v2.6-flash`，即可复用 `CHAT_MODEL_BASE_URL`、`CHAT_MODEL_API_KEY` 和 `CHAT_MODEL_THINKING`。例如 `CHAT_MODEL_THINKING=disabled` 会同时关闭文本路由和图片识别的思考模式。模型接收经缩放并移除元数据的图片。视觉接口调用失败时自动回退到本地模型。 [MiMo 图像理解文档](https://mimo.mi.com/docs/en-US/quick-start/usage-guide/multimodal-understanding/image-understanding)
+安装完成后重启 Flask 和 `run-worker`。本地模型默认放在 `.runtime/vision-clip`，也可以通过 `.env` 的 `VISION_MODEL_DIR` 指定。使用 MiMo 识图时，先显式设置 `ALLOW_REMOTE_IMAGES=1`，将 `VISION_MODEL` 设为 `mimo-v2.6-flash`，即可复用 `CHAT_MODEL_BASE_URL`、`CHAT_MODEL_API_KEY` 和 `CHAT_MODEL_THINKING`。例如 `CHAT_MODEL_THINKING=disabled` 会同时关闭文本路由和图片识别的思考模式。模型接收经缩放并移除元数据的图片。视觉接口调用失败时自动回退到本地模型。 [MiMo 图像理解文档](https://mimo.mi.com/docs/en-US/quick-start/usage-guide/multimodal-understanding/image-understanding)
 
 如已有进程占用 `5000`，可将本项目 Flask 启动命令改为 `--port 5001`，并在运行 Vite 前设置 `$env:API_PROXY_TARGET = 'http://127.0.0.1:5001'`。浏览器仍访问 `5173`。
 
@@ -211,6 +202,23 @@ Pop-Location
 
 检索日志写入 `kb_retrieval_logs`，分块与向量写入 `kb_chunks`。发布或编辑版本会自动重建分块并生成向量；批量导入的文档默认是草稿，需在「条目与版本」中发布后才会进入检索。
 
+## 客服质量与检索回归
+
+管理员打开“客服质量”或 `/admin/quality`，按回合 ID 查看从排队、上下文、路由、模型与工具、检索、组织回复到事务提交的记录。每次 Worker 尝试分开保留。嵌套步骤时间包含在父步骤内，不要相加。重试的排队列显示自提交至当次认领的累计等待。追踪按回合存储在本地数据库，记录步骤名、状态、耗时、文章键和版本等信息。原始工具参数和异常消息不写入追踪。人工接管显示为单独回合。进程突然退出时，未完成的尝试可能只保留认领信息，下一次认领将标记过期。历史回合没有补造追踪。
+
+1. 顾客在客服回复下选择已解决或未解决。反馈可以更改，不直接替代人工审核标签。
+2. 管理员选择“待排查”查看未解决、失败、降级或无证据等回合。历史输入和回复经规则脱敏后展示，仍需人工核对。
+3. 把知识问题整理为独立、无个人信息的问题，选取预期文章键或“应当拒答”，保存并回归。每个回合最多保留一个样本，编辑后可重测，也可移出。回放不提交对话、不执行订单工具、不调用外部查询改写、不写入经营检索日志。
+4. 在 `backend/` 运行下列命令。第一条用于带本地 BGE 模型的演示知识库，第二条评估独立扩展样本，第三条重新评估当前库人工收录的样本并更新最近一次结果。
+
+```powershell
+..\.venv\Scripts\python.exe -m flask --app app:create_app evaluate-rag --dataset tests/fixtures/retrieval.json --gate
+..\.venv\Scripts\python.exe -m flask --app app:create_app evaluate-rag --dataset tests/fixtures/retrieval_holdout.json
+..\.venv\Scripts\python.exe -m flask --app app:create_app evaluate-rag --reviewed --gate
+```
+
+输出 JSON 包含首位命中率、Recall@3、MRR、负例错误回答数及各样本的实际文章键、版本、检索模式、耗时和诊断。每题一个期望文章键，负例用 null。正例指标按通过证据过滤、按文章去重后的前三条计算，空分母为 null。严格门槛要求样本非空、正例全部首位正确、负例全部无命中。可同时传入文件和已审核样本，ID 需唯一。验收脚本在专用 PostgreSQL 库检查固定集，浏览器全量验收后还会重放在浏览器测试库中收录的样本。原有业务评测另行运行。
+
 ## 标注评测
 
 在 `backend/` 执行 `..\.venv\Scripts\python.exe -m flask --app app:create_app evaluate-support <标注文件.json>`。标注文件是回合记录数组。`correct` 标记业务结果是否正确，`expected_escalation` 和 `escalated` 分别记录预期与实际转人工，`resolved` 由顾客确认或人工标注，`latency_ms` 为提交至完成的毫秒数。图片样本可以提供 `expected_sku` 与按返回顺序排列的 `skus`。无标注解决结果的回合单独统计，分母为零时输出 `null`。
@@ -235,7 +243,7 @@ MiMo JSON 模式复测增加了一张公开音箱照片。五张商品样片各�
 
 客服快速路由和动态任务规划通过统一注册表调用商品查询、商品对比、历史订单、物流、实付与售后资格。读取工具按登录顾客核实范围，采用输入与输出 Schema、单次预算及有限重试。连续失败触发 Worker 进程内 30 秒熔断，冷却后允许一次试探调用。读取不缓存订单、库存或售后结果。
 
-售后申请仅对明确的顾客指令或已绑定的确认回合生效，按回合做幂等控制，业务模块继续按订单商品复用处理中工单。地址修改、取消订单和退款执行标记为高风险，客服 Agent 不可调用。已有后台人工业务入口继续使用原权限。
+售后申请仅对明确的顾客指令或已绑定的确认回合生效，按回合做幂等控制，业务模块继续按订单商品复用处理中工单。地址修改、取消订单和退款申请属于高风险操作，经顾客确认后由 Worker 在业务事务中执行。实际退款仍由支付平台处理，管理员核验回执。
 
 管理员可以通过 `GET /api/v1/admin/tools` 查看工具清单和 Schema，通过 `GET /api/v1/admin/tools/audit` 查看调用状态、耗时、尝试次数与成本。审计保留账号和回合关联，局部查询结果和顾客原文不写入审计表。
 
@@ -244,3 +252,22 @@ MiMo JSON 模式复测增加了一张公开音箱照片。五张商品样片各�
 顾客可在[个性化偏好](http://127.0.0.1:5173/customer/preferences)开启或关闭个性化，并查看、添加、修改和删除按品类保存的预算、用途、佩戴偏好和尺码。默认关闭。开启后，客服只保存识别到的明确长期偏好，并记录来源、置信度和 180 天有效期。关闭后，后续对话停止读取和自动保存偏好，现有条目仍可查看和删除。
 
 短期记忆保留最近对话和当前任务。会话摘要只保留最近商品品类和有限的意图标签，供同一会话继续推荐时参考。历史订单、售后、库存和退款状态通过业务工具查询。个性化偏好优先用于补足当前请求缺失的条件，商品规格以目录标注为准。
+
+### 可选的商城演示数据
+
+仅在本地演示库初始化完成后，在 `backend/` 运行 `..\.venv\Scripts\python.exe -m flask --app app:create_app seed-market`。整批采用事务导入，已存在 ORDZM 订单时跳过。重启 API 后打开商品目录。
+
+- `backend/app/market.txt` 包含 70 款商品。QJ-M 编号对应 DummyJSON 商品 ID，本地 WebP 的来源见 `frontend/public/goods/SOURCES.txt`。图片仅用于本地展示，商用前需核验授权。价格、规格、中文说明及库存为演示设定，未核实市场报价。旧款使用品类示意图。
+- 480 个禁用登录的模拟账号，以及 customer1、customer2 各 6 单，共 2,400 笔 ORDZM 历史订单。运单前缀 QJDEMO。金额及物流均为模拟，不请求支付或承运商接口，不扣减现有库存。
+- 销量为已发货及已送达的累计件数，未扣除售后退货。模拟订单计入看板和 CSV，不能作为实际营收凭据。该命令只用于演示环境。
+
+### Supervisor 多智能体协作
+
+顾客消息由 Worker 消费。LangGraph 路由识别意图后，Supervisor 按依赖分轮派发任务，多个独立节点通过 `Send` 并行执行。每个并发分支有独立的 Flask 应用上下文和数据库会话。Verifier 校验结果后合并证据并决定是否再调度，Reply 按业务优先级组织答复。普通咨询保留每轮最多三类业务的限制。图片识别可以追加委派商品专家。历史购买与售后组合请求使用带步数、调用数和时间预算的规划流程。
+
+- 在顾客聊天中发送「查一下 ORD001 物流，推荐 500 元内的耳机，再看看会员优惠」可观察多分支执行。「查 ORD001 物流，再推荐同类商品」会先查本人订单，商品品类唯一时再传递给商品专家。存在多种品类时需要补充信息。
+- 订单、商品和政策专家可用已配置的聊天模型对允许的查询或候选排序。模型接收脱敏问题和限定的工具名称、商品摘要或政策标题，只能返回序号。模型异常或序号越界时保留业务排序。规则专家负责确认、授权与交接等流程。高风险操作仍在最终事务中校验本人订单、确认内容和记录版本。
+- 商品、订单和工单查询暂不可用时，在调度时间允许的情况下最多追加一次重试。拒绝访问、无结果和写操作不自动重试。已通过核验的其他分支保留。
+- 管理端「客服质量」中选择回合，点击拓扑中的专家查看其调用和耗时。在「经营数据看板」查看统计期间内的模型用量。轨迹按执行尝试保存，不回填历史用量，不记录模型输入输出正文。旧记录仍可查看原始阶段。
+- `CHAT_MODEL` 和 `VISION_MODEL` 各有 `_INPUT_CNY_PER_M`、`_CACHED_CNY_PER_M`、`_OUTPUT_CNY_PER_M` 三项费率，单位为元/百万 Token。未配置输入输出费率时，仅对 api.xiaomimimo.com 的 mimo-v2.6-flash 使用[小米公开参考价](https://mimo.mi.com/platform/docs/zh-CN/price)，普通输入 1、命中缓存 0.02、输出 2。未返回缓存量时按普通输入估算，费率或用量缺失时不估价。套餐、折扣和实际扣费以服务商账单为准。调整费率后重启 Worker，仅影响新记录。
+- 升级无需新增数据库表。重启 API 和 Worker，原有 `MODEL_OFFLINE=1` 仍可关闭远程模型。可在 backend 下执行 `python -m pytest tests/test_supervisor.py` 检查并行、委派、权限与计量。

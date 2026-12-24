@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import EmptyResult from '../components/EmptyResult.vue'
+import LoadingShape from '../components/LoadingShape.vue'
 import { ref, watch } from 'vue'
 import { vGlassTrack } from '../glass/track'
 import { dateTime, labels, useListing } from '../workspace'
@@ -18,9 +20,9 @@ watch(items, (rows) => { selected.value = rows.find(item => item.article_key ===
       <label><span class="sr-only">帮助主题</span><select v-model="filters.topic" @change="listing.search"><option value="">全部主题</option><option v-for="topic in ['return', 'promotion', 'delivery', 'account', 'general']" :key="topic" :value="topic">{{ labels[topic] }}</option></select></label>
       <label><span class="sr-only">商品品类</span><input v-model="filters.category" placeholder="品类（可选）" /></label><button class="button-secondary">搜索</button>
     </form>
-    <p v-if="error" class="error panel-body" role="alert">{{ error }}</p>
-    <p v-else-if="busy" class="panel-body muted" role="status">正在加载帮助内容…</p>
-    <p v-else-if="!items.length" class="panel-body muted">暂无匹配帮助内容。</p>
+    <p v-if="error" class="error panel-body" role="alert">{{ error }} <button class="button-secondary" :disabled="busy" @click="listing.load()">重试</button></p>
+    <LoadingShape v-else-if="busy" kind="rows" label="正在加载帮助内容…" />
+    <EmptyResult v-else-if="!items.length" text="暂无匹配帮助内容。" :reset="Object.values(filters).some(Boolean)" @reset="listing.reset" />
     <div v-else class="help-layout">
       <div v-glass-track class="help-index glass-track" aria-label="帮助条目"><button v-for="item in items" :key="item.article_key" :class="{ selected: selected?.article_key === item.article_key }" @click="selected = item"><small>{{ labels[item.topic] }}</small><strong>{{ item.title }}</strong></button></div>
       <article v-if="selected" class="help-article"><h2>{{ selected.title }}</h2><p class="muted">v{{ selected.version_no }} · 生效于 {{ dateTime(selected.effective_from) }}</p><p class="document-text">{{ selected.body }}</p></article>

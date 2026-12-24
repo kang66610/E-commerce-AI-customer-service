@@ -1,0 +1,122 @@
+[
+  {
+    "id": "kb-1",
+    "query": "签收后如何申请退货？",
+    "expected": "return-policy"
+  },
+  {
+    "id": "kb-2",
+    "query": "七天无理由从哪天开始算？",
+    "expected": "return-policy"
+  },
+  {
+    "id": "kb-3",
+    "query": "不喜欢，退货要准备什么材料？",
+    "expected": "return-policy"
+  },
+  {
+    "id": "kb-4",
+    "query": "签收后多少天内可以申请退货",
+    "expected": "return-policy"
+  },
+  {
+    "id": "kb-5",
+    "query": "买回来不合适，怎么退回去",
+    "expected": "return-policy"
+  },
+  {
+    "id": "kb-6",
+    "query": "会员积分和满减如何使用？",
+    "expected": "member-offer"
+  },
+  {
+    "id": "kb-7",
+    "query": "最近有什么优惠？",
+    "expected": "member-offer"
+  },
+  {
+    "id": "kb-8",
+    "query": "现在有满减活动吗？",
+    "expected": "member-offer"
+  },
+  {
+    "id": "kb-9",
+    "query": "会员买东西有折扣吗",
+    "expected": "member-offer"
+  },
+  {
+    "id": "kb-10",
+    "query": "推荐一款五百以内的手表，顺便查物流，最近有什么优惠？",
+    "expected": "member-offer"
+  },
+  {
+    "id": "kb-11",
+    "query": "下单后在哪里查物流？",
+    "expected": "tracking-guide"
+  },
+  {
+    "id": "kb-12",
+    "query": "怎么查快递？",
+    "expected": "tracking-guide"
+  },
+  {
+    "id": "kb-13",
+    "query": "我想看包裹到哪儿了，要在哪儿看",
+    "expected": "tracking-guide"
+  },
+  {
+    "id": "kb-14",
+    "query": "在哪能看到运单号",
+    "expected": "tracking-guide"
+  },
+  {
+    "id": "kb-15",
+    "query": "为什么没有看到我的订单？",
+    "expected": "account-orders"
+  },
+  {
+    "id": "kb-16",
+    "query": "切换账号后订单不见了",
+    "expected": "account-orders"
+  },
+  {
+    "id": "kb-17",
+    "query": "明明下单了怎么找不到订单",
+    "expected": "account-orders"
+  },
+  {
+    "id": "kb-18",
+    "query": "明天北京下雨吗",
+    "expected": null
+  },
+  {
+    "id": "kb-19",
+    "query": "可以开发票吗",
+    "expected": null
+  },
+  {
+    "id": "kb-20",
+    "query": "能用比特币付款吗",
+    "expected": null
+  },
+  {
+    "id": "kb-21",
+    "query": "保修期是几年",
+    "expected": null
+  },
+  {
+    "id": "kb-22",
+    "query": "有没有线下维修网点",
+    "expected": null
+  },
+  {
+    "id": "kb-23",
+    "query": "积分可以兑换机票吗",
+    "expected": null
+  },
+  {
+    "id": "kb-24",
+    "query": "怎么注销账号",
+    "expected": null
+  }
+]

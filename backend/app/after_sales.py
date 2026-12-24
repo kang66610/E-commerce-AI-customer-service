@@ -6,7 +6,7 @@ from sqlalchemy.orm import selectinload
 from .db import get_db
 from .knowledge import evidence_reference, return_policy
 from .models import Order, OrderItem, Product
-from .orders import utc_time
+from .orders import cancellation_message, utc_time
 
 
 def return_eligibility(customer_id, order_no, sku=None, *, db=None):
@@ -16,6 +16,8 @@ def return_eligibility(customer_id, order_no, sku=None, *, db=None):
     ))
     if order is None:
         return None
+    if order.status == "cancelled":
+        return {"decision": "ineligible", "message": cancellation_message(order.cancel_refund_status), "policy": None}
     items = [item for item in order.items if sku is None or item.sku_snapshot.upper() == sku.upper()]
     if sku and not items:
         return {"decision": "manual_review", "message": "订单内没有该商品，请核对 SKU。", "policy": None}

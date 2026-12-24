@@ -1,12 +1,20 @@
 <script setup lang="ts">
+import LoadingShape from '../components/LoadingShape.vue'
 import { PhImage, PhPaperPlaneTilt, PhHeadset, PhChatCircleDots, PhSparkle } from '@phosphor-icons/vue'
 import { vGlassTrack } from '../glass/track'
 import GlassLens from '../components/GlassLens.vue'
+import TaskProgress from '../components/TaskProgress.vue'
+import CompareTray from '../components/CompareTray.vue'
+import ChatPhoto from '../components/ChatPhoto.vue'
+import ChatOrders from '../components/ChatOrders.vue'
+import ProgressRail from '../components/ProgressRail.vue'
+import ProductArt from '../components/ProductArt.vue'
+import type { StoreProduct } from '../store'
 import ReturnPanel from '../components/ReturnPanel.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError } from '../api'
-import type { AgentTrace, ChatMessage, Conversation, ConversationDetail, ConversationPage, LiveTrace, MessagePage, PlanningTrace, QueuedMessage, StreamNode, StreamPlan, Turn } from '../chat'
+import type { ProductBlock, AgentTrace, ChatMessage, Conversation, ConversationDetail, ConversationPage, LiveTrace, MessagePage, PlanningTrace, QueuedMessage, StreamNode, StreamPlan, Turn } from '../chat'
 import ChatTaskPlan from '../components/ChatTaskPlan.vue'
 import { user, write } from '../session'
 import { ticketKinds, ticketStatuses, type Ticket, type TicketBlock } from '../tickets'
@@ -62,12 +70,168 @@ let revealTimer: number | null = null
 let revealQueue = ''
 let revealDone = false
 const REVEAL_INTERVAL_MS = 30
+const REVEAL_DRAIN_TICKS = 20
 const live = shallowRef<LiveTrace | null>(null)
 const avatarLetter = computed(() => user.value?.display_name?.trim().charAt(0) || '你')
 
 const title = computed(() => conversations.value.find(entry => entry.conversation_id === conversationId.value)?.title ?? '新对话')
-const working = computed(() => Boolean(activeTurn.value) || sending.value)
-const canSend = computed(() => !working.value && !outbox.value && !loadingConversation.value && !conversationError.value && Boolean(draft.value.trim() || imageFile.value))
+const handingOff = ref(false)
+const working = computed(() => Boolean(activeTurn.value) || sending.value || handingOff.value)
+const canSend = computed(() => !contextLoading.value && draft.value.length <= limit.value && !working.value && !outbox.value && !loadingConversation.value && !conversationError.value && Boolean(draft.value.trim() || imageFile.value))
+const historyOpen = ref(false)
+const historyDrawer = ref<HTMLElement>()
+const narrowScreen = matchMedia('(max-width: 640px)')
+const mobileHistory = ref(narrowScreen.matches)
+let revealFrame = 0
+function keepComposerVisible() {
+  cancelAnimationFrame(revealFrame)
+  revealFrame = requestAnimationFrame(() => {
+    if (!narrowScreen.matches || !composer.value || document.activeElement !== composer.value) return
+    const viewport = window.visualViewport
+    const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight
+    const form = composer.value.closest('form')
+    if (!form) return
+    const bounds = form.getBoundingClientRect()
+    if (bounds.bottom > bottom - 6) {
+      window.scrollBy({top:Math.min(bounds.bottom - bottom + 6, composer.value.getBoundingClientRect().top - (viewport?.offsetTop ?? 0) - 6), behavior:'instant'})
+    }
+  })
+}
+onMounted(() => {
+  window.addEventListener('resize',keepComposerVisible)
+  window.visualViewport?.addEventListener('resize',keepComposerVisible)
+})
+onUnmounted(() => {
+  window.removeEventListener('resize',keepComposerVisible)
+  window.visualViewport?.removeEventListener('resize',keepComposerVisible)
+  cancelAnimationFrame(revealFrame)
+})
+function resizeHistory() {
+  historyOpen.value = false
+  mobileHistory.value = narrowScreen.matches
+}
+onMounted(() => narrowScreen.addEventListener('change',resizeHistory))
+onUnmounted(() => narrowScreen.removeEventListener('change',resizeHistory))
+watch(historyOpen, open => {
+  const drawer = historyDrawer.value
+  if (!(drawer instanceof HTMLDialogElement)) return
+  if (open) drawer.showModal()
+  else drawer.close()
+}, {flush:'post'})
+const following = ref(true)
+const picker = ref('')
+const context = shallowRef<Pick<StoreProduct, 'sku' | 'name' | 'price_cents' | 'category'> | null>(null)
+const contextLoading = ref(false)
+const copied = ref('')
+const dragging = ref(false)
+const prefix = computed(() => context.value ? '咨询商品 ' + context.value.sku + ' · ' + context.value.name + '：' : '')
+const limit = computed(() => 2000 - prefix.value.length)
+const locked = computed(() => sending.value || Boolean(outbox.value) || contextLoading.value)
+const repeatQuestion = computed(() => {
+  const answer = messages.value.at(-1)
+  const question = messages.value.at(-2)
+  const trace = answer?.payload.trace
+  if (answer?.role !== 'assistant' || question?.role !== 'customer' || !question.text || question.attachment_id ||
+      answer.payload.confirmation || trace?.action || !trace?.intents?.length ||
+      answer.payload.blocks?.some(b => b.type === 'action' || b.type === 'ticket')) return ''
+  return trace.intents.every(i => ['product','order_tracking','order_payment','return_policy','faq'].includes(i)) ? question.text : ''
+})
+
+function followLatest(force = false) {
+  if (force) following.value = true
+  const el = timeline.value
+  if (el && following.value) el.scrollTop = el.scrollHeight
+}
+function readPosition() {
+  const el = timeline.value
+  if (el) following.value = el.scrollHeight - el.scrollTop - el.clientHeight < 36
+}
+function insertText(text: string) {
+  if (locked.value) return
+  const value = [draft.value, text].filter(Boolean).join('\n')
+  if (value.length > limit.value) { actionError.value = '字数超限，请精简后再试。'; return }
+  picker.value = ''
+  draft.value = value
+  void nextTick(() => composer.value?.focus())
+}
+async function copyMessage(message: ChatMessage) {
+  try {
+    await navigator.clipboard.writeText(message.text)
+    copied.value = message.id
+    window.setTimeout(() => { if (copied.value === message.id) copied.value = '' }, 1800)
+  } catch { actionError.value = '无法访问剪贴板，请选中文字手动复制。' }
+}
+watch(picker, async value => {
+  if (!value) {
+    await nextTick()
+    followLatest()
+  }
+})
+function chooseOrder(text: string) {
+  if (locked.value) return
+  context.value = null
+  insertText(text)
+}
+function receiveImage(event: ClipboardEvent | DragEvent) {
+  dragging.value = false
+  const data = 'clipboardData' in event ? event.clipboardData : event.dataTransfer
+  if (!data?.files.length) return
+  event.preventDefault()
+  if (locked.value || working.value) return
+  if (data.files.length > 1) { actionError.value = '请一次添加一张图片。'; return }
+  acceptImage(data.files[0])
+}
+watch(draft, () => {
+  const box = composer.value
+  if (!box) return
+  box.style.height = 'auto'
+  box.style.height = box.scrollHeight + 2 + 'px'
+  keepComposerVisible()
+}, { flush: 'post' })
+
+const compared = ref<ProductBlock[]>([])
+function chosen(product: ProductBlock) {
+  return compared.value.some(item => item.sku === product.sku)
+}
+function toggleCompare(product: ProductBlock) {
+  if (chosen(product)) compared.value = compared.value.filter(item => item.sku !== product.sku)
+  else if (compared.value.length < 3) compared.value.push(product)
+}
+function consult(product: ProductBlock) {
+  context.value = product
+  picker.value = ''
+  void nextTick(() => composer.value?.focus())
+}
+const followUps = computed(() => {
+  const last = messages.value.at(-1)
+  if (!last || last.role !== 'assistant' || last.payload.confirmation || working.value || context.value) return []
+  const options = new Set<string>()
+  for (const b of last.payload.blocks ?? []) {
+    if (b.type === 'tracking') {
+      options.add(b.order_no + ' 这单能退吗？')
+      options.add(b.order_no + ' 实付多少钱？')
+    } else if (b.type === 'product') {
+      options.add('推荐同类的' + b.category)
+      options.add(b.sku + ' 还有库存吗？')
+    } else if (b.type === 'ticket' || (b.type === 'action' && b.ticket_no)) {
+      options.add('查询工单 ' + b.ticket_no + ' 的进度')
+    }
+  }
+  if (last.payload.citations?.length) options.add('退货运费由谁承担？')
+  return [...options].slice(0,3)
+})
+function products(message: ChatMessage) {
+  return (message.payload.blocks ?? []).filter((block): block is ProductBlock => block.type === 'product')
+}
+function moveProducts(event: MouseEvent, direction: number) {
+  const track = (event.currentTarget as HTMLElement).closest('.product-controls')?.nextElementSibling
+  if (!track) return
+  track.scrollBy({ left: direction * track.clientWidth, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
+}
+function ticketCase(number: string) {
+  return linkedTickets.value.get(number)?.return_case
+}
+
 const knownTickets = computed(() => {
   const latest = new Map<string, TicketBlock>()
   for (const message of messages.value) {
@@ -75,7 +239,8 @@ const knownTickets = computed(() => {
   }
   return latest
 })
-const hasTickets = computed(() => knownTickets.value.size > 0)
+const hasTickets = computed(() => messages.value.some(message => (message.payload.blocks ?? []).some(
+  block => block.type === 'ticket' || (block.type === 'action' && Boolean(block.ticket_no)))))
 
 function ticketStatus(block: TicketBlock) {
   return linkedTickets.value.get(block.ticket_no)?.status ?? knownTickets.value.get(block.ticket_no)?.status ?? block.status
@@ -123,7 +288,7 @@ async function refreshMessages(id: string, generation: number) {
   if (!fresh.length) return
   messages.value = [...messages.value, ...fresh]
   await nextTick()
-  if (timeline.value) timeline.value.scrollTop = timeline.value.scrollHeight
+  followLatest()
 }
 
 function schedulePoll(delay = activeTurn.value ? 1000 : 10000) {
@@ -211,11 +376,11 @@ function startReveal() {
       else clearReveal()
       return
     }
-    const step = revealQueue.length > 320 ? 2 : 1
+    const step = Math.max(1, Math.ceil(revealQueue.length / REVEAL_DRAIN_TICKS))
     const piece = revealQueue.slice(0, step)
     revealQueue = revealQueue.slice(step)
     live.value = { ...live.value, text: live.value.text + piece }
-    void nextTick().then(() => { if (timeline.value) timeline.value.scrollTop = timeline.value.scrollHeight })
+    void nextTick().then(() => { followLatest() })
   }, REVEAL_INTERVAL_MS)
 }
 
@@ -232,7 +397,7 @@ function openStream(turnId: string) {
   const patch = (fn: (value: LiveTrace) => LiveTrace) => {
     if (generation !== viewGeneration || eventSource !== source || !live.value) return
     live.value = fn(live.value)
-    void nextTick().then(() => { if (timeline.value) timeline.value.scrollTop = timeline.value.scrollHeight })
+    void nextTick().then(() => { followLatest() })
   }
   source.addEventListener('attempt', (event) => {
     const data = JSON.parse((event as MessageEvent).data) as { attempt: number }
@@ -248,7 +413,7 @@ function openStream(turnId: string) {
   })
   source.addEventListener('node', (event) => {
     const data = JSON.parse((event as MessageEvent).data) as StreamNode
-    patch(value => ({ ...value, nodes: [...value.nodes, data] }))
+    patch(value => ({ ...value, nodes: [...value.nodes.filter(n => n.node !== data.node), data] }))
   })
   source.addEventListener('delta', (event) => {
     const data = JSON.parse((event as MessageEvent).data) as { text: string }
@@ -271,21 +436,23 @@ const liveNodes = computed(() => {
   const value = live.value
   if (!value) return []
   const done = new Map(value.nodes.map(node => [node.node, node]))
-  return value.planned.map((plan, index) => {
+  const extra = value.nodes.filter(n => !value.planned.some(plan => plan.node === n.node))
+  return [...value.planned, ...extra].map(plan => {
     const finished = done.get(plan.node)
     if (finished) return { ...finished, state: 'done' }
-    return { node: plan.node, label: plan.label, status: '', elapsed_ms: undefined, state: index === value.nodes.length ? 'running' : 'waiting' }
+    return { node: plan.node, label: plan.label, status: '', elapsed_ms: undefined, state: 'waiting' }
   })
 })
 const liveSummary = computed(() => {
   const value = live.value
   if (!value) return ''
   const router = value.router === 'model' ? '模型识别' : value.router === 'fallback' ? '规则兜底' : '规则识别'
-  const total = value.planned.length || value.nodes.length
-  return `${router} · ${value.nodes.length}/${total} 个工具`
+  const total = liveNodes.value.length
+  return `${router} · ${value.nodes.length}/${total} 个任务`
 })
 
 async function loadConversation() {
+  following.value = true
   const id = conversationId.value
   const generation = ++viewGeneration
   closeTicket()
@@ -320,11 +487,13 @@ async function loadConversation() {
 async function transmit(message: QueuedMessage) {
   try {
     const turn = await write<Turn>(`/conversations/${message.conversationId}/turns`, 'POST', {
-      client_message_id: message.client_message_id, text: message.text, attachment_id: message.attachment_id,
+      confirmation_id: message.confirmation_id, client_message_id: message.client_message_id, text: message.text, attachment_id: message.attachment_id,
     })
     outbox.value = null
     if (conversationId.value !== message.conversationId) return
     draft.value = ''
+    context.value = null
+    picker.value = ''
     clearImage()
     failedTurn.value = null
     const terminal = turn.status === 'completed' || turn.status === 'failed'
@@ -346,10 +515,52 @@ async function transmit(message: QueuedMessage) {
   } finally { schedulePoll() }
 }
 
-async function submit(existingImageId?: string) {
-  const text = draft.value.trim()
+const rating = ref('')
+async function rate(message: ChatMessage, resolved: boolean) {
+  if (!message.turn_id || rating.value) return
+  rating.value = message.id
+  actionError.value = ''
+  try {
+    await write(`/conversations/${conversationId.value}/turns/${message.turn_id}/feedback`, 'PUT', { resolved })
+    messages.value = messages.value.map(row => row.id === message.id ? { ...row, feedback: resolved } : row)
+  } catch (reason) { actionError.value = messageFor(reason) }
+  finally { rating.value = '' }
+}
+
+async function handoff() {
+  if (handingOff.value || loadingConversation.value) return
+  handingOff.value = true
+  actionError.value = ''
+  try {
+    let id = conversationId.value
+    if (!id) {
+      const item = await write<Conversation>('/conversations', 'POST')
+      id = item.conversation_id
+      conversations.value = [item, ...conversations.value]
+      await router.replace({ name: 'customer-chat', params: { conversationId: id } })
+      await currentLoad
+    }
+    await write<Turn>(`/conversations/${id}/handoff`, 'POST', { client_message_id: crypto.randomUUID() })
+    if (id !== conversationId.value) return
+    outbox.value = null
+    await loadConversation()
+    void refreshHistory()
+  } catch (reason) { actionError.value = messageFor(reason) }
+  finally { handingOff.value = false }
+}
+
+function confirmAction(expected: string, id: string) {
+  if (working.value || outbox.value || imageFile.value || draft.value.trim() || context.value) return
+  draft.value = expected
+  void submit(undefined, id)
+}
+
+async function submit(existingImageId?: string, confirmationId?: string) {
+  if (contextLoading.value || draft.value.length > limit.value) return
+  const text = prefix.value + draft.value.trim()
   const image = imageFile.value
   if ((!text && !image && !existingImageId && !outbox.value) || working.value || loadingConversation.value) return
+  followLatest(true)
   sending.value = true
   actionError.value = ''
   try {
@@ -372,7 +583,7 @@ async function submit(existingImageId?: string) {
       const attachment = await write<{ attachment_id: string }>(`/conversations/${id}/attachments`, 'POST', data)
       attachmentId = attachment.attachment_id
     }
-    const message = { conversationId: id, client_message_id: crypto.randomUUID(), text, attachment_id: attachmentId }
+    const message = { confirmation_id: confirmationId, conversationId: id, client_message_id: crypto.randomUUID(), text, attachment_id: attachmentId }
     outbox.value = message
     await transmit(message)
   } catch (reason) { actionError.value = messageFor(reason) }
@@ -382,6 +593,7 @@ async function submit(existingImageId?: string) {
 function retryFailed() {
   const message = messages.value.find(item => item.id === failedTurn.value?.user_message_id)
   if (message) {
+    context.value = null
     clearImage()
     draft.value = message.text
     void submit(message.attachment_id ?? undefined)
@@ -399,9 +611,13 @@ function pickImage(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) return
+  acceptImage(file)
+  input.value = ''
+}
+
+function acceptImage(file: File) {
   if (file.size > 5 * 1024 * 1024 || (file.type && !['image/jpeg', 'image/png', 'image/webp'].includes(file.type))) {
     actionError.value = '请选择 5 MB 以内的 JPG、PNG 或 WebP 图片。'
-    input.value = ''
     return
   }
   clearImage()
@@ -461,8 +677,7 @@ async function sendTicketReply() {
     ticketText.value = ''
     ticketPhoto.value = null
     lastTicketReply = null
-    await refreshMessages(conversationId.value, generation)
-    if (generation === viewGeneration) await refreshTickets(conversationId.value, generation)
+    await refreshReturnCase()
   } catch (reason) {
     if (generation === viewGeneration) {
       ticketError.value = messageFor(reason)
@@ -493,8 +708,7 @@ async function reopenTicket() {
   try {
     await write(`/tickets/${ticket.ticket_no}/reopen`, 'POST', { expected_version: ticket.version })
     if (generation !== viewGeneration) return
-    await refreshMessages(conversationId.value, generation)
-    await refreshTickets(conversationId.value, generation)
+    await refreshReturnCase()
   } catch (reason) {
     if (generation === viewGeneration) {
       ticketError.value = messageFor(reason)
@@ -504,6 +718,10 @@ async function reopenTicket() {
 }
 
 function newConversation() {
+  compared.value = []
+  historyOpen.value = false
+  context.value = null
+  picker.value = ''
   draft.value = ''
   outbox.value = null
   clearImage()
@@ -511,8 +729,13 @@ function newConversation() {
 }
 
 async function refreshReturnCase() {
-  const id = conversationId.value
   const generation = viewGeneration
+  const id = conversationId.value
+  const ticket = selectedTicket.value
+  if (ticket && (!id || !hasTickets.value || ticket.conversation_id !== id)) {
+    await fetchTicket(ticket.ticket_no, true)
+    if (generation !== viewGeneration || !id || ticket.conversation_id !== id) return
+  }
   await refreshMessages(id, generation)
   await refreshTickets(id, generation)
 }
@@ -523,7 +746,8 @@ function formatMs(value?: number) { return value === undefined ? '—' : value >
 function traceSummary(trace?: AgentTrace) {
   if (!trace) return ''
   const parts = [trace.router === 'model' ? '模型识别' : trace.router === 'fallback' ? '规则兜底' : '规则识别']
-  if (trace.nodes?.length) parts.push(`${trace.nodes.length} 个工具`)
+  if (trace.supervisor) parts.push(`${trace.supervisor.rounds} 轮调度`)
+  if (trace.nodes?.length) parts.push(`${trace.nodes.length} 个任务`)
   if (trace.elapsed_ms !== undefined) parts.push(formatMs(trace.elapsed_ms))
   return parts.join(' · ')
 }
@@ -536,13 +760,34 @@ function retrievalTiming(trace: { timings?: Record<string, number> }) {
 }
 
 watch(conversationId, (_id, previous) => {
-  if (previous) {
+  historyOpen.value = false
+  if (previous || (!sending.value && _id)) {
+    compared.value = []
+    context.value = null
+    picker.value = ''
     draft.value = ''
     outbox.value = null
     clearImage()
   }
   currentLoad = loadConversation()
 }, { immediate: true, flush: 'sync' })
+watch(() => route.query.pick, mode => {
+  picker.value = mode === 'tracking' || mode === 'return' ? mode : ''
+}, { immediate: true })
+watch(() => route.query.ticket, number => {
+  if (conversationId.value && typeof number === 'string' && /^[a-z0-9-]+$/i.test(number)) void fetchTicket(number)
+}, { immediate: true })
+watch(() => route.query.sku, async (sku, _, cleanup) => {
+  if (typeof sku !== 'string' || !sku) { if (!sending.value) context.value = null; return }
+  let current = true
+  cleanup(() => { current = false; contextLoading.value = false })
+  contextLoading.value = true
+  try {
+    const result = await api<{ product: StoreProduct }>('/store/products/' + encodeURIComponent(sku))
+    if (current) context.value = result.product
+  } catch { if (current) actionError.value = '无法加载商品，请返回商城重新选择。' }
+  finally { if (current) contextLoading.value = false }
+}, { immediate: true })
 watch(() => route.query.prompt, (value) => {
   if (typeof value === 'string' && value) draft.value = value
 }, { immediate: true })
@@ -565,32 +810,37 @@ onUnmounted(() => {
 <template>
   <header class="page-heading">
     <div><h1>在线客服</h1><p>查询商品、订单物流和店铺政策，可以在一条消息里提出多个问题。</p></div>
-    <button :disabled="sending" @click="newConversation">＋ 新对话</button>
+    <div class="actions">
+      <button class="button-secondary history-toggle" aria-controls="chat-history" :aria-expanded="historyOpen" @click="historyOpen = !historyOpen">{{ historyOpen ? '收起历史' : '历史会话' }}</button>
+      <button :disabled="sending" @click="newConversation">＋ 新对话</button>
+    </div>
   </header>
   <div class="chat-layout" :aria-busy="loadingHistory || loadingConversation">
-    <section class="panel chat-history" aria-label="历史会话">
-      <div class="panel-heading"><h2>历史会话</h2></div>
-      <p v-if="historyError" class="error panel-body" role="alert">{{ historyError }}</p>
-      <p v-else-if="!conversations.length" class="panel-body muted">{{ loadingHistory ? '正在加载…' : '还没有历史会话。' }}</p>
+    <component :is="mobileHistory ? 'dialog' : 'section'" ref="historyDrawer" @cancel.prevent="historyOpen = false" @click.self="historyOpen = false" id="chat-history" class="panel chat-history" :class="{ expanded: historyOpen }" aria-label="历史会话">
+      <div class="panel-heading"><h2>历史会话</h2><button v-if="mobileHistory" class="button-text" @click="historyOpen = false">关闭历史</button></div>
+      <p v-if="historyError" class="error panel-body" role="alert">{{ historyError }} <button class="button-text" @click="refreshHistory()">重试</button></p>
+      <LoadingShape v-else-if="loadingHistory && !conversations.length" label="正在加载历史会话…" />
+      <p v-else-if="!conversations.length" class="panel-body muted">还没有历史会话。</p>
       <div v-else v-glass-track class="chat-history-links glass-track">
         <RouterLink v-for="item in conversations" :key="item.conversation_id" :to="{ name: 'customer-chat', params: { conversationId: item.conversation_id } }"
-          :class="{ selected: item.conversation_id === conversationId }" @click="draft = ''; outbox = null; clearImage()">
+          :class="{ selected: item.conversation_id === conversationId }" @click="historyOpen = false; context = null; draft = ''; outbox = null; clearImage()">
           <strong>{{ item.title }}</strong><small>{{ dateTime(item.last_message_at ?? item.created_at) }}</small>
         </RouterLink>
       </div>
       <div v-if="historyCursor" class="table-footer"><button class="button-text" :disabled="loadingHistory" @click="refreshHistory(historyCursor)">更多会话</button></div>
-    </section>
-    <section class="panel chat-panel" aria-label="客服对话">
+    </component>
+    <section class="panel chat-panel" :class="{ choosing: picker }" aria-label="客服对话">
       <div class="panel-heading"><h2>{{ title }}</h2></div>
-      <div ref="timeline" class="chat-timeline" role="log" aria-label="对话消息">
+      <div ref="timeline" class="chat-timeline" @scroll.passive="readPosition" @load.capture="followLatest()" role="log" aria-label="对话消息">
         <p v-if="conversationError" class="error" role="alert">{{ conversationError }} <button class="button-text" @click="loadConversation">重新加载</button></p>
-        <p v-else-if="loadingConversation" class="muted" role="status">正在加载对话…</p>
+        <LoadingShape v-else-if="loadingConversation" kind="chat" label="正在加载对话…" />
         <div v-else-if="!messages.length" class="chat-welcome">
           <span class="chat-emblem" aria-hidden="true"><PhChatCircleDots :size="32" weight="duotone" /></span>
           <h3>你好，需要查什么？</h3>
-          <div class="chat-prompts"><button v-for="example in prompts" :key="example" class="button-secondary" :disabled="working" @click="prompt(example)">{{ example }}</button></div>
+          <div v-if="context" class="chat-prompts"><button v-for="question in ['这款还有库存吗？','这款多少钱？','有什么优惠？']" :key="question" class="button-secondary" :disabled="locked || working || !!draft" @click="insertText(question)">{{ question }}</button></div>
+          <div v-else class="chat-prompts"><button v-for="example in prompts" :key="example" class="button-secondary" :disabled="working || locked || !!draft" @click="example.includes('物流') ? picker = 'tracking' : prompt(example)">{{ example }}</button></div>
         </div>
-        <div v-for="message in messages" :key="message.id" class="chat-row" :class="message.role === 'customer' ? 'row-customer' : 'row-agent'">
+        <div v-for="message in messages" :key="message.id" class="chat-row" :class="[message.role === 'customer' ? 'row-customer' : 'row-agent', { 'chat-fresh': message === messages.at(-1) && !loadingConversation }]">
           <span class="chat-avatar" :data-role="message.role" aria-hidden="true">
             <template v-if="message.role === 'customer'">{{ avatarLetter }}</template>
             <PhHeadset v-else-if="message.role === 'staff'" :size="20" weight="duotone" />
@@ -598,17 +848,54 @@ onUnmounted(() => {
           </span>
           <article class="chat-message" :class="message.role === 'customer' ? 'chat-customer' : 'chat-agent'">
           <small v-if="message.role !== 'customer'">{{ { customer: '你', assistant: '千姬客服', staff: '人工客服' }[message.role] }}</small>
+          <TaskProgress v-if="message.payload.trace?.nodes?.length && !message.payload.trace.planning?.plan_steps?.length" :nodes="message.payload.trace.nodes" />
           <ChatTaskPlan v-if="message.payload.trace?.planning?.plan_steps?.length"
             :steps="message.payload.trace.planning.plan_steps" :historical="messages.at(-1)?.id !== message.id || working" />
-          <img v-if="message.attachment_id" class="chat-photo" :src="`/api/v1/conversations/${conversationId}/attachments/${message.attachment_id}`" alt="已发送的商品图片" loading="lazy" />
+          <ChatPhoto v-if="message.attachment_id" :src="`/api/v1/conversations/${conversationId}/attachments/${message.attachment_id}`" alt="已发送的商品图片" />
           <p v-if="message.text" class="document-text">{{ message.text }}</p>
+          <div v-if="message.payload.confirmation && messages.at(-1)?.id === message.id" class="chat-block">
+            <strong>{{ actionLabels[message.payload.confirmation.action] }} · {{ message.payload.confirmation.order_no }}</strong>
+            <small>确认有效至 {{ dateTime(message.payload.confirmation.expires_at) }}</small>
+            <div class="actions">
+              <button type="button" class="button-secondary" :disabled="working || Boolean(outbox || imageFile || draft.trim() || context)"
+                @click="confirmAction(message.payload.confirmation.expected, message.payload.confirmation.prompt_turn_id)">{{ message.payload.confirmation.expected }}</button>
+              <button type="button" class="button-text" :disabled="working || Boolean(outbox || imageFile || draft.trim() || context)" @click="prompt('暂不操作')">暂不操作</button>
+            </div>
+          </div>
           <div v-if="message.payload.blocks?.length" class="chat-blocks">
-            <div v-for="block in message.payload.blocks" :key="block.type === 'product' ? block.sku : block.type === 'tracking' ? block.order_no : block.type === 'action' ? `${block.action}:${block.order_no}` : block.ticket_no" class="chat-block">
-              <template v-if="block.type === 'product'"><div class="split-line"><strong>{{ block.name }}</strong><strong class="numeric">{{ money(block.price_cents) }}</strong></div><small>{{ block.category }} · {{ block.sku }} · {{ block.in_stock ? '有库存' : '缺货' }}</small></template>
-              <template v-else-if="block.type === 'tracking'"><div class="split-line"><strong class="mono">{{ block.order_no }}</strong><span class="status" :data-state="block.status">{{ labels[block.status] }}</span></div>
+            <div v-if="products(message).length > 1" class="product-controls split-line">
+              <small>推荐商品 · {{ products(message).length }} 款</small>
+              <div class="actions">
+                <button class="button-text" aria-label="上一款商品" @click="moveProducts($event, -1)">←</button>
+                <button class="button-text" aria-label="下一款商品" @click="moveProducts($event, 1)">→</button>
+              </div>
+            </div>
+            <div v-if="products(message).length" class="product-track" aria-label="推荐商品">
+              <div v-for="block in products(message)" :key="block.sku" class="chat-block">
+                <RouterLink class="context-product" :to="{ name: 'store-product', params: { sku: block.sku } }">
+                  <ProductArt :sku="block.sku" :category="block.category" />
+                  <div><strong>{{ block.name }}</strong><small>{{ block.category }} · {{ block.sku }} · {{ block.in_stock ? '有库存' : '缺货' }}</small></div>
+                  <strong class="numeric">{{ money(block.price_cents) }}</strong>
+                </RouterLink>
+                <div class="actions">
+                  <RouterLink class="button-text" :to="{ name: 'store-product', params: { sku: block.sku } }">查看商品</RouterLink>
+                  <button class="button-secondary" :disabled="locked || working" @click="consult(block)">咨询这款</button>
+                  <button class="button-text" :aria-pressed="chosen(block)" :disabled="!chosen(block) && compared.length >= 3" @click="toggleCompare(block)">{{ chosen(block) ? '取消对比' : '加入对比' }}</button>
+                  <button class="button-text" :disabled="locked || working || !!draft" @click="context = null; insertText('推荐' + Math.max(0, Math.ceil(block.price_cents / 100) - 1) + '元以内的' + block.category)">便宜一点</button>
+                </div>
+              </div>
+            </div>
+            <div v-for="block in message.payload.blocks.filter(b => b.type !== 'product')" :key="block.type === 'tracking' ? block.order_no : block.type === 'action' ? `${block.action}:${block.order_no}` : block.ticket_no" class="chat-block">
+              <template v-if="block.type === 'tracking'"><div class="split-line"><strong class="mono">{{ block.order_no }}</strong><span class="status" :data-state="block.status">{{ labels[block.status] }}</span></div>
+                <ProgressRail :status="block.status" />
                 <small>{{ block.carrier }} · <span class="mono">{{ block.tracking_no }}</span></small>
                 <div v-if="block.last_location">最新节点 {{ block.last_location }}</div><div v-if="block.eta_at">预计送达 {{ dateTime(block.eta_at) }}</div>
                 <small>轨迹更新于 {{ dateTime(block.last_event_at ?? block.synced_at) }}<template v-if="shipmentSources[block.source]"> · {{ shipmentSources[block.source] }}</template><template v-if="block.provider_mode === 'test'"> · 物流信息待核实</template></small>
+                <small v-if="block.stale">轨迹超过 24 小时未同步</small>
+                <div class="actions">
+                  <RouterLink class="button-secondary link-button" :to="{ path: '/customer', query: { order: block.order_no } }">查看完整轨迹</RouterLink>
+                  <button class="button-text" :disabled="locked" @click="insertText(block.order_no + ' 的物流，')">咨询物流</button>
+                </div>
               </template>
               <template v-else-if="block.type === 'action'">
                 <div class="split-line">
@@ -623,6 +910,10 @@ onUnmounted(() => {
               </template>
               <template v-else>
                 <div class="split-line"><strong>{{ ticketKinds[block.kind] }}</strong><span class="status" :data-state="ticketStatus(block)">{{ ticketStatuses[ticketStatus(block)] }}</span></div>
+                <template v-if="ticketCase(block.ticket_no)">
+                  <ProgressRail :status="ticketCase(block.ticket_no)!.status" :kind="ticketCase(block.ticket_no)!.service_kind" />
+                  <strong>{{ ticketCase(block.ticket_no)?.label }}</strong>
+                </template>
                 <div class="split-line"><small class="mono">{{ block.ticket_no }}</small><button class="button-text" :aria-label="`查看工单 ${block.ticket_no}`" @click="fetchTicket(block.ticket_no)">工单详情</button></div>
               </template>
             </div>
@@ -630,6 +921,18 @@ onUnmounted(() => {
           <ul v-if="message.payload.citations?.length" class="chat-citations" aria-label="政策来源">
             <li v-for="citation in message.payload.citations" :key="citation.version_id ?? `${citation.article_key}:${citation.version_no}`">{{ citation.title }} · v{{ citation.version_no }}<span v-if="citation.category"> · {{ citation.category }}</span><span v-if="citation.effective_from"> · 生效于 {{ dateTime(citation.effective_from) }}</span></li>
           </ul>
+          <div v-if="message.text" class="actions message-tools">
+            <button type="button" class="button-text" @click="copyMessage(message)">{{ copied === message.id ? '已复制' : '复制' }}</button>
+            <button type="button" class="button-text" :disabled="locked" @click="insertText('关于「' + message.text.slice(0, 160) + (message.text.length > 160 ? '…' : '') + '」，我想问：')">引用追问</button>
+            <button v-if="message === messages.at(-1) && repeatQuestion" type="button" class="button-text" :disabled="working || locked || !!(draft || imageFile || context)" @click="prompt(repeatQuestion)">重新生成</button>
+          </div>
+          <div v-if="message.role === 'assistant' && message.turn_id" class="actions" aria-label="回答反馈">
+            <button v-if="message.feedback === false" class="button-secondary" :disabled="locked" @click="insertText('我的问题还没有解决，补充说明：')">补充问题</button>
+            <button v-if="message.feedback === false && message === messages.at(-1)" class="button-secondary" :disabled="working || locked" @click="handoff">请人工跟进</button>
+            <button v-for="choice in [true, false]" :key="String(choice)" type="button" class="button-text"
+              :aria-pressed="message.feedback === choice" :disabled="Boolean(rating) || message.feedback === choice"
+              @click="rate(message, choice)">{{ message.feedback === choice ? '✓ ' : '' }}{{ choice ? '已解决' : '未解决' }}</button>
+          </div>
           <details v-if="message.role === 'assistant' && message.payload.trace" class="agent-trace">
             <summary>Agent 处理轨迹 <small>{{ traceSummary(message.payload.trace) }}</small></summary>
             <div class="agent-trace-body">
@@ -641,7 +944,7 @@ onUnmounted(() => {
               <div v-if="message.payload.trace?.planning?.executed?.length && !message.payload.trace.planning.plan_steps?.length" class="trace-row"><span>规划步骤</span><div class="trace-chips">
                 <span v-for="step in message.payload.trace.planning.executed" :key="step" class="trace-chip">{{ planningLabels[step] ?? step }}</span>
               </div></div>
-              <div v-if="message.payload.trace?.nodes?.length" class="trace-row"><span>工具调用</span><div class="trace-nodes">
+              <div v-if="message.payload.trace?.nodes?.length" class="trace-row"><span>任务执行</span><div class="trace-nodes">
                 <div v-for="node in message.payload.trace?.nodes ?? []" :key="node.node" class="trace-node">
                   <span>{{ node.label }}</span>
                   <span class="status" :data-state="traceState(node.status)">{{ traceStatus(node.status) }}</span>
@@ -664,13 +967,15 @@ onUnmounted(() => {
           <article class="chat-message chat-agent chat-live">
             <small>千姬客服</small>
             <ChatTaskPlan v-if="live.planning?.plan_steps?.length" :steps="live.planning.plan_steps" live />
-            <details v-else class="agent-trace live-trace" open>
+            <TaskProgress v-else-if="liveNodes.length" :nodes="liveNodes" live />
+            <p v-else-if="!live.text" class="muted" role="status">正在识别问题并安排查询…</p>
+            <details v-if="!live.planning?.plan_steps?.length" class="agent-trace live-trace">
               <summary>Agent 调用过程 <small>{{ liveSummary }}</small></summary>
               <div class="agent-trace-body">
                 <div v-if="live.intents.length" class="trace-row"><span>识别意图</span><div class="trace-chips">
                   <span v-for="intent in live.intents" :key="intent" class="trace-chip">{{ intentLabels[intent] ?? intent }}</span>
                 </div></div>
-                <div v-if="liveNodes.length" class="trace-row"><span>工具调用</span><div class="trace-nodes">
+                <div v-if="liveNodes.length" class="trace-row"><span>任务执行</span><div class="trace-nodes">
                   <div v-for="node in liveNodes" :key="node.node" class="trace-node">
                     <span>{{ node.label }}</span>
                     <span class="status" :data-state="node.state === 'done' ? traceState(node.status) : node.state">{{ node.state === 'done' ? traceStatus(node.status) : node.state === 'running' ? '调用中' : '等待' }}</span>
@@ -681,8 +986,11 @@ onUnmounted(() => {
             </details>
             <p v-if="live.text" class="document-text streaming-text">{{ live.text }}<span class="stream-caret" aria-hidden="true"></span></p>
             <p v-else-if="live.nodes.some(node => node.preview)" class="document-text">{{ live.nodes.find(node => node.preview)?.preview }}</p>
-            <p v-else class="muted" role="status">正在组织回复…</p>
+            <p v-else-if="live.planning || liveNodes.length" class="muted" role="status">正在组织回复…</p>
           </article>
+        </div>
+        <div v-if="followUps.length" class="chat-prompts" aria-label="接着问">
+          <button v-for="text in followUps" :key="text" class="button-secondary" :disabled="locked" @click="insertText(text)">{{ text }}</button>
         </div>
         <p v-if="working && !live" class="chat-working" role="status">正在查询…</p>
         <p v-if="pollError" class="error" role="alert">{{ pollError }} 正在尝试重新连接。</p>
@@ -690,7 +998,7 @@ onUnmounted(() => {
       </div>
       <section v-if="ticketNumber" class="panel-body chat-ticket-detail" aria-label="顾客工单详情">
         <div class="split-line"><h3 class="mono">{{ ticketNumber }}</h3><button :disabled="sendingTicket" class="button-text" @click="closeTicket">关闭工单详情</button></div>
-        <p v-if="ticketLoading" class="muted" role="status">正在加载工单…</p>
+        <LoadingShape v-if="ticketLoading" kind="chat" label="正在加载工单…" />
         <p v-if="ticketError" class="error" role="alert">{{ ticketError }}</p>
         <template v-if="selectedTicket">
           <div class="split-line"><span>{{ ticketKinds[selectedTicket.kind] }}</span><span class="status" :data-state="selectedTicket.status">{{ ticketStatuses[selectedTicket.status] }}</span></div>
@@ -703,7 +1011,7 @@ onUnmounted(() => {
             <article v-for="entry in selectedTicket.messages" :key="entry.id">
               <small v-if="entry.role !== 'customer'">{{ { customer: '你', assistant: '千姬客服', staff: '人工客服' }[entry.role] }} · {{ dateTime(entry.created_at) }}</small>
               <p class="document-text">{{ entry.text }}</p>
-              <img v-if="entry.attachment_id" class="chat-photo" :src="`/api/v1/conversations/${selectedTicket.conversation_id}/attachments/${entry.attachment_id}`" alt="工单图片凭证" loading="lazy" />
+              <ChatPhoto v-if="entry.attachment_id" :src="`/api/v1/conversations/${selectedTicket.conversation_id}/attachments/${entry.attachment_id}`" alt="工单图片凭证" />
             </article>
           </details>
           <template v-if="selectedTicket.status === 'resolved'">
@@ -720,19 +1028,29 @@ onUnmounted(() => {
           </form>
         </template>
       </section>
-      <form class="chat-composer" @submit.prevent="submit()">
+      <ChatOrders v-if="picker" :initial="picker" @close="picker = ''" @choose="chooseOrder" @ticket="number => { picker = ''; fetchTicket(number) }" />
+      <form class="chat-composer" :class="{ dragging }" @dragover.prevent="dragging = true" @dragleave.self="dragging = false" @drop.prevent="receiveImage" @paste="receiveImage" @submit.prevent="submit()">
+        <button v-if="!following" class="button-secondary jump" type="button" @click="followLatest(true)">↓ 回到最新消息</button>
+        <CompareTray v-if="compared.length" :items="compared" :locked="locked || working" @ask="consult" @remove="toggleCompare" @clear="compared = []" />
+        <small v-if="contextLoading">正在获取商品…</small>
+        <div v-if="context" class="context-product">
+          <ProductArt :sku="context.sku" :category="context.category" />
+          <div><strong>{{ context.name }}</strong><small>{{ context.sku }} · {{ money(context.price_cents) }}</small></div>
+          <button type="button" class="button-text" :disabled="locked" @click="context = null">移除商品</button>
+        </div>
         <p v-if="actionError" class="error" role="alert">{{ actionError }} <button v-if="outbox && !activeTurn" type="button" class="button-text" :disabled="sending" @click="submit()">重试提交</button><button v-else-if="conversationId && !activeTurn && !imageFile" type="button" class="button-text" @click="loadConversation">重新加载</button></p>
-        <div v-if="imagePreview" class="chat-image-draft"><img :src="imagePreview" alt="待发送的商品图片" /><button type="button" class="button-text" :disabled="sending || Boolean(outbox)" @click="clearImage">移除图片</button></div>
+        <div v-if="imagePreview" class="chat-image-draft"><ChatPhoto :src="imagePreview" alt="待发送的商品图片" /><button type="button" class="button-text" :disabled="sending || Boolean(outbox)" @click="clearImage">移除图片</button></div>
         <input ref="imageInput" type="file" class="chat-image-input" accept="image/jpeg,image/png,image/webp" aria-label="选择商品图片" tabindex="-1" @change="pickImage" />
         <label for="chat-message" class="sr-only">客服消息</label>
-        <textarea id="chat-message" ref="composer" v-model="draft" rows="2" maxlength="2000" placeholder="例如：帮我查 ORD001 物流，再看看有什么优惠" :readonly="sending || Boolean(outbox)" @keydown.ctrl.enter.prevent="canSend && submit()" />
+        <textarea id="chat-message" @focus="keepComposerVisible" ref="composer" v-model="draft" rows="2" :maxlength="limit" placeholder="输入问题，或粘贴、拖入商品图片" :readonly="sending || Boolean(outbox)" @keydown.ctrl.enter.prevent="!$event.isComposing && canSend && submit()" @keydown.meta.enter.prevent="!$event.isComposing && canSend && submit()" />
         <div class="split-line">
-          <small>{{ draft.length }} / 2000</small>
+          <small><span class="key-hint">Ctrl / ⌘ + Enter 发送 · </span>{{ draft.length }} / {{ limit }}</small>
           <div class="actions">
+            <button type="button" class="button-text" :disabled="working || locked" @click="picker = picker ? '' : 'tracking'">订单</button>
             <button type="button" class="button-text" :disabled="working || loadingConversation || Boolean(outbox)" @click="imageInput?.click()">
               <PhImage :size="18" aria-hidden="true" />添加图片
             </button>
-            <button type="button" class="button-text" :disabled="working || loadingConversation || Boolean(outbox) || Boolean(imageFile)" @click="prompt('转人工')">
+            <button type="button" class="button-text" :disabled="handingOff || loadingConversation || sending" @click="handoff">
               <PhHeadset :size="18" aria-hidden="true" />转人工
             </button>
             <button class="lens-host send-button" :disabled="!canSend">
@@ -744,3 +1062,60 @@ onUnmounted(() => {
     </section>
   </div>
 </template>
+
+<style scoped>
+.history-toggle { display:none }
+.chat-panel { min-width:0; align-content:start }
+.chat-timeline .chat-row { flex-shrink:0; min-width:0 }
+.chat-row:has(.chat-block) { width:100% }
+.chat-message, .chat-blocks, .chat-block, .chat-composer { grid-template-columns:minmax(0,1fr); min-width:0 }
+.chat-composer textarea { resize:none; overflow-y:auto }
+.chat-composer.dragging { outline:2px dashed #3d8ed8; outline-offset:-6px; background:#e9f5ff }
+.chat-composer.dragging > * { pointer-events:none }
+.chat-composer .jump { position:absolute; top:-2.9rem; left:50%; translate:-50%; background:#fffffff5; box-shadow:0 4px 24px #26538026 }
+.context-product { display:flex; align-items:center; gap:.7rem; color:inherit; font-size:.87rem; text-decoration:none; min-width:0 }
+.context-product > div:nth-child(2) { flex:1; min-width:0; overflow-wrap:anywhere }
+.context-product small { display:block; margin-top:.2rem; color:#496885 }
+.context-product :deep(.product-art) { flex:none; width:3rem; height:3rem; min-height:0; border-radius:.82rem }
+.context-product :deep(.product-art-glyph) { font-size:1.6rem; width:100%; height:100% }
+.chat-block { background:linear-gradient(125deg,#f6fbffef,#e6f2ffbd); border-radius:1rem; gap:.6rem }
+.product-track { display:grid; grid-auto-flow:column; grid-auto-columns:100%; gap:.5rem; overflow-x:auto; scroll-snap-type:x mandatory; scrollbar-width:thin; scrollbar-color:#bdd7ed transparent }
+.product-track .chat-block { scroll-snap-align:start; min-width:0; grid-template-columns:minmax(0,1fr) }
+.product-controls button { min-width:2.1rem; font-size:1rem }
+.chat-block .actions { gap:.4rem; flex-wrap:wrap }
+.message-tools { gap:.35rem; flex-wrap:wrap }
+.message-tools button { font-size:.75rem; min-height:1.75rem; padding:.2rem .35rem; color:#426688 }
+@media (max-width: 640px) {
+  :global(.store-shell:has(.chat-layout) .store-sticky) { position:static }
+  .page-heading { flex-direction:row; align-items:center; gap:.4rem; margin-bottom:.7rem }
+  .page-heading h1 { font-size:1.28rem }
+  .page-heading p, .chat-history:not(.expanded), .key-hint { display:none }
+  .history-toggle { display:inline-flex }
+  .page-heading button { font-size:.8rem; padding-inline:.65rem }
+  .chat-panel { min-height:0; grid-template-rows:auto auto auto }
+  .chat-panel.choosing .chat-timeline { display:none }
+  .chat-panel .panel-heading h2 { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; max-width:100% }
+  .chat-panel .panel-heading { padding:.7rem .95rem }
+  .chat-panel .chat-welcome { padding:.2rem 0; gap:.4rem }
+  .chat-welcome .chat-emblem { display:none }
+  .chat-welcome h3 { font-size:1.1rem }
+  .chat-welcome .chat-prompts button { font-size:.8rem; min-height:2rem }
+  .chat-panel .chat-row { max-width:100%; gap:.35rem }
+  .chat-row .chat-message { padding:.7rem }
+  .chat-panel .chat-timeline { padding:.6rem; min-height:13rem; max-height:clamp(14rem, 100dvh - 33rem, 52dvh) }
+  .chat-composer { padding:.75rem }
+  .chat-composer .actions { gap:.25rem; flex-wrap:wrap }
+  .chat-composer .actions button { font-size:.8rem; padding-inline:.45rem }
+  .chat-composer .split-line { flex-wrap:wrap; gap:.4rem }
+  .context-product { flex-wrap:wrap; gap:.4rem }
+  .context-product > div:nth-child(2) { flex-basis:6rem }
+  .chat-block { padding:.6rem }
+}
+@media (max-width: 350px) {
+  .chat-composer .actions { width:100%; justify-content:space-between }
+  .chat-composer .actions button { padding-inline:.4rem }
+  .chat-composer .actions button:not(.send-button) svg { display:none }
+  .page-heading .actions { gap:.25rem }
+  .page-heading button { padding-inline:.45rem }
+}
+</style>

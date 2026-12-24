@@ -1,0 +1,92 @@
+[
+  {
+    "id": "check-1",
+    "query": "退货需要附上配件吗",
+    "expected": "return-policy"
+  },
+  {
+    "id": "check-2",
+    "query": "签收第几天就不给退了",
+    "expected": "return-policy"
+  },
+  {
+    "id": "check-3",
+    "query": "退货申请入口在哪儿",
+    "expected": "return-policy"
+  },
+  {
+    "id": "check-4",
+    "query": "满299能减多少",
+    "expected": "member-offer"
+  },
+  {
+    "id": "check-5",
+    "query": "所有商品都能参加满减吗",
+    "expected": "member-offer"
+  },
+  {
+    "id": "check-6",
+    "query": "会员能参加哪些促销",
+    "expected": "member-offer"
+  },
+  {
+    "id": "check-7",
+    "query": "在哪个页面能看物流进度",
+    "expected": "tracking-guide"
+  },
+  {
+    "id": "check-8",
+    "query": "如何找到快递单号",
+    "expected": "tracking-guide"
+  },
+  {
+    "id": "check-9",
+    "query": "为什么刚发货还没物流更新",
+    "expected": "tracking-guide"
+  },
+  {
+    "id": "check-10",
+    "query": "找不到刚下的单了",
+    "expected": "account-orders"
+  },
+  {
+    "id": "check-11",
+    "query": "登录后看不见购买记录",
+    "expected": "account-orders"
+  },
+  {
+    "id": "check-12",
+    "query": "为什么账号下面没有买过的东西",
+    "expected": "account-orders"
+  },
+  {
+    "id": "check-13",
+    "query": "订单怎么开电子发票",
+    "expected": null
+  },
+  {
+    "id": "check-14",
+    "query": "退货运费由谁承担",
+    "expected": null
+  },
+  {
+    "id": "check-15",
+    "query": "耳机在保修期内可以免费换新吗",
+    "expected": null
+  },
+  {
+    "id": "check-16",
+    "query": "快递丢件赔偿金额怎么算",
+    "expected": null
+  },
+  {
+    "id": "check-17",
+    "query": "会员可以免费升级吗",
+    "expected": null
+  },
+  {
+    "id": "check-18",
+    "query": "优惠券过期可以补发吗",
+    "expected": null
+  }
+]

@@ -1,17 +1,20 @@
 <script setup lang="ts">
+import LoadingShape from '../components/LoadingShape.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
 import { PhActivity, PhArrowClockwise, PhChartLineUp, PhClock, PhDownloadSimple, PhHeadset, PhPackage, PhReceipt, PhWallet } from '@phosphor-icons/vue'
 import { api } from '../api'
+import AgentInsights, {type TurnRow} from '../components/AgentInsights.vue'
 import AnalyticsDistribution from '../components/AnalyticsDistribution.vue'
 import AnalyticsTrendLine from '../components/AnalyticsTrendLine.vue'
 import { messageFor, money } from '../workspace'
 
 type Count = { key: string; label: string; count: number }
 type Ratio = { count: number; total: number; rate: number | null }
-type TrendKey = 'orders' | 'turns' | 'tickets' | 'refund_cents'
-type Day = { date: string; orders: number; turns: number; tickets: number; returns: number; conversations: number;
+type TrendKey = 'order_value_cents' | 'returns' | 'open_tickets' | 'orders' | 'turns' | 'tickets' | 'refund_cents'
+type Day = { open_tickets:number; date: string; orders: number; turns: number; tickets: number; returns: number; conversations: number;
   order_value_cents: number; paid_cents: number; refund_cents: number }
 type Snapshot = {
+  market_demo_orders?: number;
   start: string; end: string; as_of: string; daily: Day[];
   summary: Record<string, number>;
   breakdown: Record<string, Count[]>;
@@ -36,13 +39,51 @@ const activePeriod = ref(period(30))
 const inputs = reactive(period(30))
 const preset = ref<number | null>(30)
 const dashboard = shallowRef<Snapshot | null>(null)
+const insights = shallowRef<{previous:Record<string,number>; from:string; to:string; turns:TurnRow[]; limited:boolean}>()
+const analysis = ref<InstanceType<typeof AgentInsights>>()
+const insightError = ref('')
+const insightPeriod = ref('')
 const loading = ref(false)
+function change(key:string) {
+  const old = insights.value?.previous[key]
+  const current = dashboard.value?.summary[key]
+  if (old == null || current == null) return '—'
+  if (current === old) return '持平'
+  if (old === 0) return '上期为 0'
+  return (current > old ? '↑ ' : '↓ ') + formatPercent(Math.abs(current-old)/old)
+}
+function spark(key:string) {
+  const values = dashboard.value?.daily.map(row => Number(row[key as TrendKey])) ?? []
+  const top = Math.max(...values,1)
+  return values.map((v,i)=>[100*i/Math.max(1,values.length-1),23-21*v/top].join(',')).join(' ')
+}
+function selectMetric(key:string) {
+  trend.value = key as TrendKey
+  focusedDate.value = null
+  document.getElementById('trend-title')?.scrollIntoView({block:'center'})
+}
+const definitions:Record<string,string> = {
+  orders:'按下单日计数，含已取消订单', order_value_cents:'下单金额合计，不含已取消订单',
+  turns:'按创建日期统计的顾客回合',open_tickets:'所选期间新建且当前未结案的工单',
+  returns:'期间新建的退换货申请', refund_cents:'期间首次确认的退货退款及取消订单退款'
+}
 const error = ref('')
 const dateError = ref('')
 const trend = ref<TrendKey>('orders')
 const trendMode = ref<'line' | 'column'>('line')
 const distributionMode = ref<'ring' | 'bar'>('ring')
 const focusedDate = ref<string | null>(null)
+const workerAlert = ref('')
+async function checkWorkers(signal: AbortSignal) {
+  try {
+    const response = await fetch('/api/v1/health/workers', { signal, cache: 'no-store' })
+    const state = await response.json()
+    if (signal.aborted) return
+    workerAlert.value = response.ok ? '' : state.online === 0
+      ? '智能客服离线，顾客仍可转人工。请检查 Worker。'
+      : `客服队列异常，最久等待 ${state.oldest_wait_seconds} 秒，过期任务 ${state.expired_leases} 条。`
+  } catch { if (!signal.aborted) workerAlert.value = '暂时无法获取智能客服运行状态。' }
+}
 let refreshTimer: ReturnType<typeof setInterval> | undefined
 let controller: AbortController | undefined
 
@@ -55,6 +96,9 @@ const metrics = [
   { key: 'refund_cents', label: '已记录退款', icon: PhWallet, tone: 'violet', currency: true },
 ]
 const chartTabs: { key: TrendKey; label: string; tone: string }[] = [
+  { key:'order_value_cents', label:'订单金额', tone:'teal' },
+  { key:'returns', label:'售后申请', tone:'blue' },
+  { key:'open_tickets', label:'待处理工单', tone:'amber' },
   { key: 'orders', label: '订单', tone: 'blue' }, { key: 'turns', label: '客服回合', tone: 'violet' },
   { key: 'tickets', label: '人工工单', tone: 'teal' }, { key: 'refund_cents', label: '退款金额', tone: 'amber' },
 ]
@@ -86,7 +130,7 @@ const reportHref = computed(() => dashboard.value ? `/api/v1/admin/analytics/rep
   start: dashboard.value.start, end: dashboard.value.end,
 })}` : '')
 
-function trendValue(value: number) { return trend.value === 'refund_cents' ? money(value) : formatNumber(value) }
+function trendValue(value: number) { return trend.value.endsWith('_cents') ? money(value) : formatNumber(value) }
 
 function movePoint(event: KeyboardEvent, direction: -1 | 1) {
   const button = event.currentTarget as HTMLButtonElement
@@ -101,10 +145,26 @@ async function refresh(replace = false) {
   controller = current
   loading.value = true
   try {
+    void checkWorkers(current.signal)
     const snapshot = await api<Snapshot>(`/admin/analytics?${new URLSearchParams(activePeriod.value)}`, { signal: current.signal })
     if (current === controller) {
       dashboard.value = snapshot
       error.value = ''
+      const range = new URLSearchParams({start:snapshot.start,end:snapshot.end}).toString()
+      if (range !== insightPeriod.value) {
+        insights.value = undefined
+        focusedDate.value = null
+        insightPeriod.value = range
+      }
+      try {
+        const details = await api<NonNullable<typeof insights.value>>('/admin/analytics/insights?' + range, {signal:current.signal})
+        if (current === controller) {
+          insights.value = details
+          insightError.value = ''
+        }
+      } catch (reason) {
+        if (current === controller) insightError.value = messageFor(reason)
+      }
     }
   } catch (reason) {
     if (current === controller && !current.signal.aborted) error.value = messageFor(reason)
@@ -176,6 +236,7 @@ onUnmounted(() => {
     <header class="page-heading analytics-heading">
       <div><h1 id="analytics-title">经营数据看板</h1>
         <p class="analytics-freshness"><span aria-hidden="true"></span>{{ dashboard ? `更新于 ${dateFormatter.format(new Date(dashboard.as_of))} · 每 15 秒刷新` : '按北京时间统计' }}</p>
+        <small v-if="dashboard?.market_demo_orders">本期含 {{ formatNumber(dashboard.market_demo_orders) }} 笔商城模拟订单，金额仅供演示。</small>
       </div>
       <div class="actions">
         <button class="button-secondary" :disabled="loading" :aria-busy="loading" @click="refresh(true)"><PhArrowClockwise aria-hidden="true" :size="17" :class="{ 'analytics-refreshing': loading }" />刷新数据</button>
@@ -194,8 +255,9 @@ onUnmounted(() => {
       </div>
       <p v-if="dateError" role="alert" class="error">{{ dateError }}</p>
     </form>
+    <p v-if="workerAlert" class="error analytics-error" role="alert">{{ workerAlert }}</p>
     <p v-if="error" class="error analytics-error" role="alert">{{ error }}</p>
-    <p v-if="!dashboard && loading" class="panel panel-body muted" role="status">正在汇总经营数据…</p>
+    <LoadingShape v-if="!dashboard && loading" kind="dashboard" label="正在汇总经营数据…" />
 
     <template v-if="dashboard">
       <div class="analytics-metrics">
@@ -203,11 +265,15 @@ onUnmounted(() => {
           :style="{ '--metric-delay': `${index * 32}ms` }">
           <header><span>{{ metric.label }}</span><span class="analytics-metric-icon"><component :is="metric.icon" :size="19" weight="duotone" aria-hidden="true" /></span></header>
           <strong :key="dashboard.summary[metric.key]" class="numeric">{{ metric.currency ? money(dashboard.summary[metric.key]) : formatNumber(dashboard.summary[metric.key]) }}</strong>
+          <svg class="spark" viewBox="0 0 100 25" preserveAspectRatio="none" aria-hidden="true"><polyline :points="spark(metric.key)" fill="none" stroke="currentColor" stroke-width="1.8" vector-effect="non-scaling-stroke" /></svg>
+          <button class="button-text compare-period" :title="definitions[metric.key]" :aria-label="'查看' + metric.label + '趋势，' + definitions[metric.key]" @click="selectMetric(metric.key)">较上期 {{ change(metric.key) }} ›</button>
           <small v-if="metric.key === 'order_value_cents'">已登记实付 {{ money(dashboard.summary.paid_cents) }}</small>
           <small v-else-if="metric.key === 'open_tickets'">首响超时 {{ formatNumber(dashboard.summary.overdue_tickets) }} 单</small>
         </article>
       </div>
 
+      <small v-if="insights" class="muted">上期 {{ insights.from }} 至 {{ insights.to }} · 点击环比查看对应趋势</small>
+      <p v-if="insightError" role="alert" class="error">专项分析获取失败 · {{ insightError }}</p>
       <div class="analytics-main-grid">
         <section class="panel analytics-trend" aria-labelledby="trend-title" :data-tone="activeChart.tone">
           <header class="analytics-panel-heading">
@@ -232,7 +298,7 @@ onUnmounted(() => {
                 :aria-label="`${row.date} ${activeChart.label} ${trendValue(row[trend])}`"
                 :title="`${row.date} · ${trendValue(row[trend])}`"
                 :tabindex="index === Math.max(0, selectedIndex) ? 0 : -1"
-                @click="focusedDate = row.date" @focus="focusedDate = row.date" @pointerenter="focusedDate = row.date"
+                @click="focusedDate = row.date; if (trend === 'turns') analysis?.by(row.date)" @focus="focusedDate = row.date" @pointerenter="focusedDate = row.date"
                 @keydown.left.prevent="movePoint($event, -1)" @keydown.right.prevent="movePoint($event, 1)">
                 <span v-if="trendMode === 'column'" :style="{ height: `${(row[trend] / maxValue) * 100}%` }"></span>
               </button>
@@ -267,11 +333,12 @@ onUnmounted(() => {
         <div class="analytics-distributions">
           <section v-for="panel in distributions" :key="panel.key" class="panel analytics-breakdown" :data-tone="panel.tone" :aria-label="panel.label">
             <header class="analytics-panel-heading"><h3>{{ panel.label }}</h3></header>
-            <AnalyticsDistribution :title="panel.label" :items="dashboard.breakdown[panel.key]" :mode="panel.ring ? distributionMode : 'bar'" />
+            <AnalyticsDistribution :drillable="!!insights && ['turns','routers'].includes(panel.key)" @choose="value => analysis?.breakdown(panel.key,value)" :title="panel.label" :items="dashboard.breakdown[panel.key]" :mode="panel.ring ? distributionMode : 'bar'" />
           </section>
         </div>
       </section>
 
+      <AgentInsights v-if="insights" ref="analysis" :period="insightPeriod" :turns="insights.turns" :limited="insights.limited" />
       <section class="panel analytics-quality" aria-labelledby="quality-title">
         <header class="analytics-panel-heading">
           <div><h2 id="quality-title">客服质量</h2><p>正式评审 {{ formatNumber(dashboard.release_gate.reviewed_samples) }} 条</p></div>
@@ -315,6 +382,8 @@ onUnmounted(() => {
 .analytics-view [data-tone='teal'] { --chart-color: #419a8c; --chart-soft: #e1f2ee; --chart-dark: #286e65; }
 .analytics-view [data-tone='violet'] { --chart-color: #877ec0; --chart-soft: #eeebfa; --chart-dark: #59518f; }
 .analytics-view [data-tone='amber'] { --chart-color: #b68651; --chart-soft: #fbf1e3; --chart-dark: #80582d; }
+.spark { width:100%; display:block; color:var(--chart-color); height:1.6rem }
+.analytics-view .analytics-metric .compare-period { font-size:.76rem; padding:.2rem .35rem; margin-block:.3rem; display:block; color:var(--chart-dark); white-space:normal; height:auto }
 .analytics-metric { min-width: 0; min-height: 8rem; padding: .8rem .9rem; }
 .analytics-metric header { display: flex; justify-content: space-between; align-items: center; gap: .35rem; color: var(--muted); font-size: .8rem; }
 .analytics-metric-icon { display: grid; flex: 0 0 32px; height: 32px; place-items: center; border-radius: .65rem; background: var(--chart-soft); color: var(--chart-dark); }

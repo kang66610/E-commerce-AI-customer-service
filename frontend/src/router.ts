@@ -25,6 +25,7 @@ export const router = createRouter({
       { path: '', component: () => import('./views/ProductsView.vue'), props: { admin: true }, meta: { roles: ['admin'], section: '商品', label: '目录与库存' } },
       { path: 'orders', component: () => import('./views/AdminOrdersView.vue'), meta: { roles: ['admin'], section: '履约', label: '订单与物流' } },
       { path: 'knowledge', component: () => import('./views/KnowledgeView.vue'), meta: { roles: ['admin'], section: '知识库', label: 'FAQ 与政策' } },
+      { path: 'quality', component: () => import('./views/QualityView.vue'), meta: { roles: ['admin'], section: '数据', label: '客服质量' } },
       { path: 'analytics', component: () => import('./views/AnalyticsView.vue'), meta: { roles: ['admin'], section: '数据', label: '经营数据看板' } },
     ] },
     { path: '/:pathMatch(.*)*', redirect: '/' },
@@ -56,7 +57,7 @@ router.beforeEach(async (to) => {
   if (to.meta.store && user.value && user.value.role !== 'customer') {
     return roleHome[user.value.role]
   }
-  if (!user.value) return roles ? '/login' : true
+  if (!user.value) return roles ? { path: '/login', query: to.name === 'customer-chat' ? { chat: to.fullPath } : {} } : true
   if (roles && !roles.includes(user.value.role)) return roleHome[user.value.role]
   return true
 })

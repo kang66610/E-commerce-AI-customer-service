@@ -182,7 +182,7 @@ small { font-size: .75rem; font-weight: 500; }
 /* Storefront */
 /* 页头和正文独立撑满首屏，异步页面只有一行加载提示时也给正文留足空间。 */
 .store-shell { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
-.store-shell:has(.store-main [aria-busy="true"], .store-main .section-loading[role="status"]) {
+.store-shell:has(.store-main [aria-busy="true"], .store-main .section-loading[role="status"], .store-main .loading-shape) {
   min-height: calc(100dvh + var(--restore-y, 0px));
 }
 .store-inner { width: 100%; max-width: 90rem; margin-inline: auto; padding-inline: clamp(1rem, 3vw, 2.4rem); }
@@ -684,7 +684,7 @@ th.numeric, td.numeric { text-align: right; }
 .chat-ticket-detail .editor-form { margin-top: .25rem; }
 .chat-photo { display: block; max-width: min(100%, 15rem); max-height: 14rem; object-fit: contain; border-radius: .8rem; }
 .chat-image-draft { display: flex; align-items: center; gap: .6rem; }
-.chat-image-draft img { width: 4rem; height: 4rem; object-fit: contain; border-radius: .6rem; background: #eef4ed; border: 1px solid var(--line); }
+.chat-image-draft .chat-photo { width: 4rem; height: 4rem; object-fit: contain; border-radius: .6rem; background: #eef4ed; border: 1px solid var(--line); }
 .chat-image-input { display: none; }
 
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }

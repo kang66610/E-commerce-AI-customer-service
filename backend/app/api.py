@@ -1,5 +1,8 @@
 from flask import Blueprint, abort, g, request
-from sqlalchemy import text
+from datetime import UTC, datetime, timedelta
+from sqlalchemy import text, func, select
+from .models import ChatTurn, WorkerHeartbeat
+from .orders import utc_time
 
 from .after_sales import return_eligibility
 from .auth import require_roles
@@ -15,6 +18,28 @@ api = Blueprint("api", __name__, url_prefix="/api/v1")
 def health():
     get_db().execute(text("SELECT 1"))
     return {"status": "ok"}
+
+
+@api.get("/health/workers")
+def workers():
+    now = datetime.now(UTC)
+    db = get_db()
+    online = db.scalar(select(func.count()).select_from(WorkerHeartbeat).where(
+        WorkerHeartbeat.last_seen >= now - timedelta(seconds=70)))
+    count, oldest = db.execute(select(func.count(), func.min(ChatTurn.created_at)).where(
+        ChatTurn.status == "queued")).one()
+    expired = db.scalar(select(func.count()).select_from(ChatTurn).where(
+        ChatTurn.status == "running", ChatTurn.lease_until <= now))
+    wait = max(0, int((now - utc_time(oldest)).total_seconds())) if oldest else 0
+    alerts = []
+    if not online:
+        alerts.append("NO_WORKERS")
+    if wait >= 60:
+        alerts.append("QUEUE_STALLED")
+    if expired:
+        alerts.append("EXPIRED_LEASES")
+    return {"status": "degraded" if alerts else "ok", "online": online, "queued": count,
+            "oldest_wait_seconds": wait, "expired_leases": expired, "alerts": alerts}, 503 if alerts else 200
 
 
 @api.get("/customer/orders")

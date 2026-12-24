@@ -28,17 +28,18 @@ export type RetrievalTrace = {
 }
 export type AgentTrace = {
   planning?: PlanningTrace; retrieval?: RetrievalTrace
-  intents?: string[]; router?: 'model' | 'rules' | 'fallback'; router_ms?: number; nodes?: TraceNode[];
+  supervisor?: { rounds: number; retries: string[] }; intents?: string[]; router?: 'model' | 'rules' | 'fallback'; router_ms?: number; nodes?: TraceNode[];
   deferred?: string[]; evidence_count?: number; block_types?: string[]; action?: string | null;
   ticket_no?: string | null; elapsed_ms?: number; attempt?: number;
 }
 export type ChatMessage = {
+  feedback?: boolean | null;
   id: string; seq: number; turn_id: string | null; ticket_id: string | null; attachment_id: string | null; role: 'customer' | 'assistant' | 'staff';
-  text: string; created_at: string; payload: { blocks?: (ProductBlock | TrackingBlock | TicketBlock | ActionBlock)[]; citations?: Citation[]; trace?: AgentTrace };
+  text: string; created_at: string; payload: { confirmation?: { prompt_turn_id: string; order_no: string; action: string; expected: string; expires_at: string }; blocks?: (ProductBlock | TrackingBlock | TicketBlock | ActionBlock)[]; citations?: Citation[]; trace?: AgentTrace };
 }
 export type MessagePage = { items: ChatMessage[]; next_after_seq: number; has_more: boolean }
 export type ConversationPage = Page<Conversation>
-export type QueuedMessage = { conversationId: string; client_message_id: string; text: string; attachment_id?: string }
+export type QueuedMessage = { confirmation_id?: string; conversationId: string; client_message_id: string; text: string; attachment_id?: string }
 export type StreamPlanNode = { node: string; label: string }
 export type StreamPlan = { intents: string[]; router: string; router_ms: number; nodes: StreamPlanNode[]; deferred: string[] }
 export type StreamNode = { node: string; label: string; status: string; elapsed_ms: number; preview?: string }

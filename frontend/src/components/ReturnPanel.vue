@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { askConfirm } from '../experience'
+import ProgressRail from './ProgressRail.vue'
 import { computed, ref, watch } from 'vue'
 import { ApiError } from '../api'
 import { user, write } from '../session'
@@ -35,6 +37,8 @@ const amountCents = computed(() => typeof amountYuan.value === 'number' ? Math.r
 
 async function act(action: string, fields: Record<string, string | number | null> = {}) {
   if (busy.value) return
+  if (action.startsWith('reject_') && !await askConfirm({title:'拒绝本次售后？',detail:'请核对工单 ' + props.ticketNo + ' 的审核说明，顾客将看到处理结果。',action:'确认拒绝',danger:true})) return
+  if (action === 'approve_refund' && !await askConfirm({title:'审批退款金额？', detail:props.ticketNo + ' · ' + money(amountCents.value) + '，请核对订单及实际支付金额。',action:'确认审批'})) return
   const path = props.customer ? `/tickets/${props.ticketNo}/return-shipment` : `/staff/tickets/${props.ticketNo}/return-actions`
   const data = { expected_version: record.value.version, ...(props.customer ? {} : { action }), ...fields }
   const key = JSON.stringify([path, data])
@@ -55,6 +59,7 @@ async function act(action: string, fields: Record<string, string | number | null
 
 <template>
   <section class="detail-sheet editor-form" aria-label="商品售后进度">
+    <ProgressRail :status="status" :kind="record.service_kind" />
     <div class="split-line"><h3>{{ exchange ? '商品换货' : '商品售后' }}</h3><span class="status" :data-state="status === 'refunded' || status === 'exchanged' ? 'resolved' : status === 'rejected' || status === 'refund_failed' ? 'exception' : 'in_progress'">{{ record.label }}</span></div>
     <dl>
       <dt>更新时间</dt><dd>{{ dateTime(record.updated_at) }}</dd>

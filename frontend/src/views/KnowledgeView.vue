@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { askConfirm } from '../experience'
+import EmptyResult from '../components/EmptyResult.vue'
+import LoadingShape from '../components/LoadingShape.vue'
 import { computed, reactive, ref } from 'vue'
 import { api } from '../api'
 import { write } from '../session'
@@ -18,7 +21,6 @@ const versions = ref<Version[]>([])
 const current = ref<Version | 'new' | null>(null)
 const loadingVersions = ref(false)
 const saving = ref(false)
-const confirmation = ref(false)
 const dirty = ref(false)
 const saved = ref('')
 const actionError = ref('')
@@ -181,7 +183,6 @@ function pick(version: Version | 'new') {
   Object.assign(versionForm, { title: source?.title ?? '', body: source?.body ?? '', aliases: source?.aliases.join('、') ?? '',
     category: source?.category ?? '', hours: source?.return_rule?.window_hours_after_delivery ?? 168 })
   dirty.value = false
-  confirmation.value = false
   chunks.value = []
   chunksError.value = ''
 }
@@ -192,7 +193,6 @@ async function open(item: Article | 'new', prefer?: string) {
   actionError.value = ''
   current.value = null
   versions.value = []
-  confirmation.value = false
   if (item === 'new') {
     Object.assign(articleForm, { article_key: '', topic: 'general' })
     loadingVersions.value = false
@@ -225,6 +225,7 @@ async function commit(publish = false) {
   const item = article.value
   const version = current.value
   if (!item || item === 'new' || !version || saving.value || (publish && (version === 'new' || dirty.value))) return
+  if (publish && !await askConfirm({title:'发布政策版本？',detail:'《' + versionForm.title + '》生效后将对顾客可见。',action:'确认发布'})) return
   saving.value = true
   actionError.value = ''
   try {
@@ -261,11 +262,11 @@ function close() { openRequest++; article.value = null }
   <div v-if="tab === 'articles'" class="workspace-grid" :class="{ 'has-editor': article }">
     <section class="panel" aria-label="知识库条目">
       <form class="table-tools" @submit.prevent="listing.search"><label class="search"><span class="sr-only">搜索知识条目</span><input v-model="filters.q" placeholder="搜索标题或条目编号" /></label><label><span class="sr-only">主题</span><select v-model="filters.topic" @change="listing.search"><option value="">全部主题</option><option v-for="topic in topics" :key="topic" :value="topic">{{ labels[topic] }}</option></select></label><button class="button-secondary">搜索</button></form>
-      <p v-if="error" class="error panel-body" role="alert">{{ error }}</p>
-      <p v-else-if="busy" class="panel-body muted" role="status">正在加载知识条目…</p>
-      <p v-else-if="!items.length" class="panel-body muted">暂无匹配条目。</p>
-      <div v-else class="table-scroll"><table><thead><tr><th>条目</th><th>主题</th><th>当前发布</th><th><span class="sr-only">操作</span></th></tr></thead><tbody>
-        <tr v-for="item in items" :key="item.id"><td><strong>{{ item.title || item.article_key }}</strong><small>{{ item.article_key }}</small></td><td>{{ labels[item.topic] }}</td><td><span class="status" :data-state="item.live_version_no ? 'active' : 'inactive'">{{ item.live_version_no ? `v${item.live_version_no} 生效` : item.latest_status === 'published' ? '已过期' : '待发布' }}</span></td><td><button class="button-text" :disabled="saving" :aria-label="`管理 ${item.article_key}`" @click="open(item)">管理</button></td></tr>
+      <p v-if="error" class="error panel-body" role="alert">{{ error }} <button class="button-secondary" :disabled="busy" @click="listing.load()">重试</button></p>
+      <LoadingShape v-else-if="busy" kind="rows" label="正在加载知识条目…" />
+      <EmptyResult v-else-if="!items.length" text="暂无匹配条目。" :reset="Object.values(filters).some(Boolean)" @reset="listing.reset" />
+      <div v-else class="table-scroll"><table class="responsive-records"><thead><tr><th>条目</th><th>主题</th><th>当前发布</th><th><span class="sr-only">操作</span></th></tr></thead><tbody>
+        <tr v-for="item in items" :key="item.id"><td data-label="条目"><strong>{{ item.title || item.article_key }}</strong><small>{{ item.article_key }}</small></td><td data-label="主题">{{ labels[item.topic] }}</td><td data-label="当前发布"><span class="status" :data-state="item.live_version_no ? 'active' : 'inactive'">{{ item.live_version_no ? `v${item.live_version_no} 生效` : item.latest_status === 'published' ? '已过期' : '待发布' }}</span></td><td data-label="操作"><button class="button-text" :disabled="saving" :aria-label="`管理 ${item.article_key}`" @click="open(item)">管理</button></td></tr>
       </tbody></table></div>
       <div class="table-footer"><span>本页 {{ items.length }} 条</span><div v-if="trail.length > 1 || nextCursor"><button class="button-secondary" :disabled="trail.length < 2 || busy" @click="listing.previous">上一页</button> <button class="button-secondary" :disabled="!nextCursor || busy" @click="listing.next">下一页</button></div></div>
     </section>
@@ -277,7 +278,7 @@ function close() { openRequest++; article.value = null }
         <label>内容主题<select v-model="articleForm.topic"><option v-for="topic in topics" :key="topic" :value="topic">{{ labels[topic] }}</option></select></label>
         <button :disabled="saving">创建条目</button>
       </form>
-      <p v-else-if="loadingVersions" class="panel-body muted" role="status">正在加载版本…</p>
+      <LoadingShape v-else-if="loadingVersions" kind="rows" label="正在加载版本…" />
       <template v-else-if="current">
         <div class="panel-body version-strip"><span>历史版本</span><div class="actions">
           <button v-for="version in versions" :key="version.id" class="button-secondary" :class="{ selected: current !== 'new' && current.id === version.id }" :disabled="saving" @click="pick(version)">v{{ version.version_no }} · {{ version.status === 'draft' ? '草稿' : version.effective_to ? '历史' : '生效' }}</button>
@@ -297,14 +298,13 @@ function close() { openRequest++; article.value = null }
           <p><strong>{{ current.title }}</strong></p><p class="document-text">{{ current.body }}</p>
           <dl><dt>生效时间</dt><dd>{{ dateTime(current.effective_from) }}</dd><dt>结束时间</dt><dd>{{ current.effective_to ? dateTime(current.effective_to) : '持续生效' }}</dd><dt>适用范围</dt><dd>{{ current.category || '全店商品' }}</dd><dt v-if="current.return_rule">申请窗口</dt><dd v-if="current.return_rule">签收后 {{ current.return_rule.window_hours_after_delivery }} 小时</dd></dl>
         </div>
-        <form v-else class="panel-body editor-form" @input="dirty = true; confirmation = false" @submit.prevent="commit()">
+        <form v-else class="panel-body editor-form" @input="dirty = true" @submit.prevent="commit()">
           <label>标题<input v-model="versionForm.title" maxlength="160" required /></label>
           <label>正文<textarea v-model="versionForm.body" maxlength="50000" rows="10" required /></label>
           <label>检索别名<input v-model="versionForm.aliases" placeholder="用逗号分隔" /></label>
           <label v-if="article.article_key !== 'return-policy'">限定品类<input v-model="versionForm.category" maxlength="64" placeholder="留空适用于全店" /></label>
           <label v-if="article.article_key === 'return-policy' || (article.topic === 'return' && versionForm.category.trim())">签收后申请窗口（小时）<input v-model.number="versionForm.hours" type="number" min="1" max="8760" required /></label>
-          <div class="actions"><button :disabled="saving">保存草稿</button><button v-if="current !== 'new' && !confirmation" class="button-secondary" type="button" :disabled="saving || dirty" @click="confirmation = true">发布版本</button></div>
-          <div v-if="confirmation" class="publish-confirm"><p>发布后，顾客将看到这一版本。</p><div class="actions"><button type="button" :disabled="saving" @click="commit(true)">确认发布</button><button class="button-text" type="button" @click="confirmation = false">取消</button></div></div>
+          <div class="actions"><button :disabled="saving">保存草稿</button><button v-if="current !== 'new'" class="button-secondary" type="button" :disabled="saving || dirty" @click="commit(true)">发布版本</button></div>
         </form>
       </template>
     </section>

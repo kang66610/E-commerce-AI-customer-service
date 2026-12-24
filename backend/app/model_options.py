@@ -8,4 +8,6 @@ def chat_options(config, model_key, *, timeout, max_tokens):
         if thinking not in {"enabled", "disabled"}:
             raise ValueError("CHAT_MODEL_THINKING must be enabled or disabled")
         options["extra_body"] = {"thinking": {"type": thinking}}
+    from .model_usage import UsageHandler
+    options["callbacks"] = [UsageHandler(config, model_key)]
     return options

@@ -3,17 +3,36 @@ from sqlalchemy import func, select
 
 from .db import get_db
 from .http import matching_text
-from .models import Product
+from .models import Order, OrderItem, Product
+from .market import MARKET
 
 
 store = Blueprint("store", __name__, url_prefix="/api/v1/store")
-SORTS = {"recommended", "price_asc", "price_desc", "new"}
+SORTS = {"recommended", "price_asc", "price_desc", "new", "sales"}
 
 
-def store_product(row):
+def with_sales(query):
+    sales = (select(OrderItem.product_id, func.sum(OrderItem.quantity).label("units"))
+             .join(Order, Order.id == OrderItem.order_id)
+             .where(Order.status.in_(["shipped", "delivered"]))
+             .group_by(OrderItem.product_id).subquery())
+    units = func.coalesce(sales.c.units, 0)
+    return query.outerjoin(sales, Product.id == sales.c.product_id).add_columns(units), units
+
+
+def store_product(row, units):
+    entry = MARKET.get(row.sku)
+    specs = "、".join((row.attributes_json or {}).values())
+    description = entry[1] if entry and row.name == entry[0]["name"] else ""
+    if not description:
+        tip = {"键盘": "选购时请确认桌面空间和设备连接方式。", "手表": "选购时可对照腕围确认表盘大小。",
+               "耳机": "请先核对播放设备的音频接口和连接方式。", "音箱": "摆放时建议为出音孔留出空间。",
+               "配件": "下单前请核对设备接口与所需功率。"}.get(row.category, "")
+        description = (f"{specs}。" if specs else "") + tip
     return {
         "sku": row.sku, "name": row.name, "category": row.category, "brand": row.brand,
         "price_cents": row.price_cents, "in_stock": row.stock_qty > 0,
+        "sold_units": units, "description": description,
         "stock_qty": row.stock_qty, "attributes": row.attributes_json or {},
     }
 
@@ -56,25 +75,30 @@ def products():
     if max_price is not None:
         query = query.where(Product.price_cents <= max_price)
     total = get_db().scalar(select(func.count()).select_from(query.subquery()))
-    if sort == "price_asc":
+    query, units = with_sales(query)
+    if sort == "sales":
+        query = query.order_by(units.desc(), Product.sku)
+    elif sort == "price_asc":
         query = query.order_by(Product.price_cents, Product.sku)
     elif sort == "price_desc":
         query = query.order_by(Product.price_cents.desc(), Product.sku)
     elif sort == "new":
         query = query.order_by(Product.created_at.desc(), Product.sku)
     else:
-        query = query.order_by(Product.sku)
-    rows = list(get_db().scalars(query.offset(offset).limit(limit + 1)))
-    return {"items": [store_product(row) for row in rows[:limit]], "total": total,
+        query = query.order_by((Product.stock_qty > 0).desc(), units.desc(), Product.sku)
+    rows = list(get_db().execute(query.offset(offset).limit(limit + 1)))
+    return {"items": [store_product(*row) for row in rows[:limit]], "total": total,
             "next_offset": offset + limit if len(rows) > limit else None, "has_more": len(rows) > limit}
 
 
 @store.get("/products/<sku>")
 def product_detail(sku):
     db = get_db()
-    row = db.scalar(select(Product).where(Product.sku == sku.upper(), Product.status == "active"))
-    if row is None:
+    query, units = with_sales(active_products())
+    result = db.execute(query.where(Product.sku == sku.upper())).first()
+    if result is None:
         abort(404, description="未找到该商品。")
-    related = list(db.scalars(active_products().where(Product.category == row.category, Product.id != row.id)
-                              .order_by(Product.sku).limit(4)))
-    return {"product": store_product(row), "related": [store_product(item) for item in related]}
+    row, sold = result
+    related = db.execute(query.where(Product.category == row.category, Product.id != row.id)
+                         .order_by(units.desc(), Product.sku).limit(4))
+    return {"product": store_product(row, sold), "related": [store_product(*item) for item in related]}

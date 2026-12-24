@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ThemePicker from "../components/ThemePicker.vue"
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { PhArrowRight, PhEye, PhEyeSlash } from '@phosphor-icons/vue'
@@ -19,7 +20,9 @@ async function submit() {
   error.value = ''
   try {
     const user = await signIn(loginName.value.trim(), password.value)
-    await router.replace(roleHome[user.role])
+    const chat = router.currentRoute.value.query.chat
+    const resume = user.role === 'customer' && typeof chat === 'string' && /^\/customer\/chat(?:\?|$)/.test(chat)
+    await router.replace(resume ? chat : roleHome[user.role])
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '登录失败，请稍后再试。'
   } finally {
@@ -44,7 +47,7 @@ async function submit() {
 
     <section class="auth-panel" aria-labelledby="sign-in-title">
       <div class="auth-form-wrap">
-        <h1 id="sign-in-title">欢迎回来</h1>
+        <div class="split-line"><h1 id="sign-in-title">欢迎回来</h1><ThemePicker /></div>
         <p class="login-sub">使用店铺账号继续访问。</p>
         <form class="login-form" @submit.prevent="submit">
           <label for="account-name">账号</label>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LoadingShape from '../components/LoadingShape.vue'
 import { ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
@@ -34,7 +35,7 @@ watch(() => route.params.sku, async (sku, _previous, onCleanup) => {
 </script>
 
 <template>
-  <p v-if="loading" class="muted section-loading" role="status">正在加载商品…</p>
+  <LoadingShape v-if="loading" kind="detail" label="正在加载商品…" />
   <p v-else-if="error" class="error" role="alert">{{ error }} <RouterLink class="button-text" to="/products">返回商品目录</RouterLink></p>
   <template v-else-if="product">
     <nav class="store-breadcrumb" aria-label="面包屑">
@@ -46,7 +47,7 @@ watch(() => route.params.sku, async (sku, _previous, onCleanup) => {
 
     <section class="product-detail">
       <div class="product-detail-art">
-        <ProductArt :category="product.category" :name="product.name" large />
+        <ProductArt :sku="product.sku" :color="product.attributes.颜色" :category="product.category" :name="product.name" large />
       </div>
       <div class="product-detail-info">
         <p class="eyebrow">{{ product.category }} · {{ product.brand || '千姬' }}</p>
@@ -57,6 +58,9 @@ watch(() => route.params.sku, async (sku, _previous, onCleanup) => {
           <span class="status" :data-state="product.in_stock ? 'active' : 'exception'">{{ product.in_stock ? `现货 · 库存 ${product.stock_qty}` : '暂时缺货' }}</span>
         </div>
 
+        <p>{{ product.description }}</p>
+        <small class="muted">商品图为演示示意图，具体款式以规格为准。</small>
+        <p v-if="product.sold_units != null" class="muted">已售 {{ product.sold_units }} 件 · 按已发货及已送达件数统计，含模拟订单</p>
         <dl v-if="Object.keys(product.attributes).length" class="product-attributes">
           <template v-for="(value, key) in product.attributes" :key="key">
             <dt>{{ key }}</dt>
@@ -66,7 +70,7 @@ watch(() => route.params.sku, async (sku, _previous, onCleanup) => {
 
         <p class="product-service">正品保障 · 7 天无忧退货 · 在线客服随时响应</p>
         <div class="actions">
-          <RouterLink class="link-button" to="/customer/chat">咨询客服</RouterLink>
+          <RouterLink class="link-button" :to="{ path: '/customer/chat', query: { sku: product.sku } }">咨询客服</RouterLink>
           <RouterLink class="button-secondary" to="/customer/help">查看售后政策</RouterLink>
         </div>
         <div class="product-service-card">

@@ -12,6 +12,13 @@ export type ReturnCase = {
   refund_reference?: string | null; updated_at: string;
 }
 export type Ticket = {
+  last_customer_at?: string
+  context?: {
+    customer: string; category: string | null; paid_cents: number | null
+    items: {name:string; quantity:number}[]
+    preferences: Record<string, string | number>
+    history: {number:string; kind:TicketKind; status:TicketStatus; updated:string}[]
+  } | null
   ticket_no: string; kind: TicketKind; status: TicketStatus; version: number; created_at: string; updated_at: string;
   summary: string; conversation_id?: string; resolution?: string | null; resolved_at?: string | null;
   order_no?: string | null; assignee_id?: string | null; assignee_name?: string | null;

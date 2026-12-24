@@ -14,6 +14,12 @@ class Record:
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class WorkerHeartbeat(Base):
+    __tablename__ = "worker_heartbeats"
+    worker_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class ToolCall(Record, Base):
     __tablename__ = "tool_calls"
     __table_args__ = (
@@ -99,6 +105,9 @@ class Order(Record, Base):
     shipping_address: Mapped[str | None] = mapped_column(String(200))
     placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     total_cents: Mapped[int]
+    cancel_refund_status: Mapped[str | None] = mapped_column(String(16))
+    cancel_refund_reference: Mapped[str | None] = mapped_column(String(100), unique=True)
+    cancel_refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stripe_payment_id: Mapped[str | None] = mapped_column(String(100), unique=True)
     paid_cents: Mapped[int | None]
     discount_cents: Mapped[int | None]
@@ -286,6 +295,20 @@ class ChatTurn(Record, Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error_code: Mapped[str | None] = mapped_column(String(32))
+    resolved_feedback: Mapped[bool | None]
+    regression_case: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    replay_result: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+
+
+class TraceAttempt(Base):
+    __tablename__ = "trace_attempts"
+    turn_id: Mapped[UUID] = mapped_column(ForeignKey("chat_turns.id", ondelete="CASCADE"), primary_key=True)
+    attempt: Mapped[int] = mapped_column(primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    outcome: Mapped[str] = mapped_column(String(32))
+    error: Mapped[str | None] = mapped_column(String(100))
+    issue: Mapped[bool]
+    spans: Mapped[list] = mapped_column(JSON)
 
 
 class ChatTurnEvent(Record, Base):

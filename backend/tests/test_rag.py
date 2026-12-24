@@ -153,3 +153,41 @@ def test_search_debug_insights_and_stale_reminders(rag_client, monkeypatch):
     assert any(item["query"].startswith("量子纠缠") for item in data["misses"])
     assert any(item["article_key"] == "old-policy" for item in data["stale"])
     assert data["chunks"]["total"] >= 1
+
+
+def test_corrupt_documents_are_reported_per_file_and_do_not_fail_the_batch(client):
+    login(client, "admin")
+    headers = {"X-CSRF-Token": client.get("/api/v1/auth/csrf").json["csrf_token"]}
+    good = "# 配送说明\n周末正常配送，具体时段以网点为准。".encode()
+    broken = [("broken.pdf", b"%PDF-1.4 truncated stream"), ("broken.docx", b"not a zip package")]
+
+    def files():
+        return [(BytesIO(good), "delivery.md")] + [(BytesIO(data), name) for name, data in broken]
+
+    preview = client.post("/api/v1/admin/kb/preview", data={"files": files()}, headers=headers,
+                          content_type="multipart/form-data")
+    assert preview.status_code == 200, preview.json
+    assert [item["file"] for item in preview.json["items"]] == ["delivery.md"]
+    assert sorted(item["file"] for item in preview.json["errors"]) == ["broken.docx", "broken.pdf"]
+
+    uploaded = client.post("/api/v1/admin/kb/documents", data={"topic": "general", "files": files()},
+                           headers=headers, content_type="multipart/form-data")
+    assert uploaded.status_code == 200, uploaded.json
+    assert [item["title"] for item in uploaded.json["items"]] == ["delivery"]
+    assert sorted(item["file"] for item in uploaded.json["errors"]) == ["broken.docx", "broken.pdf"]
+
+
+def test_chunk_outside_first_2000_is_searchable(rag_client, monkeypatch):
+    from app.db import get_db
+    from app.models import KbChunk
+    monkeypatch.setattr(rag, "embed_query", lambda _: None)
+    monkeypatch.setattr(rag, "rerank", lambda q, docs: [float("needle2050" in d) for d in docs])
+    with rag_client.application.app_context():
+        db = get_db()
+        version = db.scalar(select(KbChunk.version_id).join(ArticleVersion).join(Article)
+                            .where(Article.article_key == "return-policy", ArticleVersion.status == "published"))
+        db.add_all(KbChunk(version_id=version, chunk_no=i+5000, body="needle2050" if i == 2050 else "noise")
+                   for i in range(1, 2051))
+        db.flush()
+        items, _ = rag.retrieve_knowledge("needle2050", ["return"], log=False)
+        assert items and "needle2050" in items[0]["body"]

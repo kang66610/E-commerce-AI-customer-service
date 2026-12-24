@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import EmptyResult from '../components/EmptyResult.vue'
+import LoadingShape from '../components/LoadingShape.vue'
+import { computed, nextTick, onUnmounted, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import ProductCard from '../components/ProductCard.vue'
@@ -16,6 +18,7 @@ const offset = ref(0)
 const hasMore = ref(false)
 const loading = ref(false)
 const error = ref('')
+const retryable = ref(false)
 const q = ref('')
 const category = ref('')
 const sort = ref('recommended')
@@ -24,6 +27,7 @@ const maxPrice = ref('')
 const PAGE = 24
 const sortOptions = [
   { value: 'recommended', label: '综合排序' },
+  { value: 'sales', label: '销量优先' },
   { value: 'new', label: '最新上架' },
   { value: 'price_asc', label: '价格从低到高' },
   { value: 'price_desc', label: '价格从高到低' },
@@ -34,6 +38,7 @@ const subtitle = computed(() => {
   return parts.join(' · ')
 })
 let generation = 0
+onUnmounted(() => { generation++ })
 
 onMounted(async () => {
   try {
@@ -61,6 +66,7 @@ function syncFromRoute() {
 }
 
 async function load(reset: boolean) {
+  retryable.value = false
   const current = ++generation
   loading.value = true
   error.value = ''
@@ -78,14 +84,31 @@ async function load(reset: boolean) {
   if (minPrice.value && Number.isFinite(min) && min >= 0) params.set('min_price_cents', String(Math.round(min * 100)))
   if (maxPrice.value && Number.isFinite(max) && max >= 0) params.set('max_price_cents', String(Math.round(max * 100)))
   try {
+    const saved = window.history.state?.catalog
+    const backPosition = reset && saved?.path === route.fullPath ? window.history.state?.scroll?.top : 0
+    const target = reset && saved?.path === route.fullPath ? Number(saved.count) || PAGE : PAGE
     const page = await api<StorePage>(`/store/products?${params}`)
+    while (current === generation && reset && page.has_more && page.next_offset != null && page.items.length < target) {
+      params.set('offset',String(page.next_offset))
+      const more = await api<StorePage>(`/store/products?${params}`)
+      if (!more.items.length) break
+      page.items.push(...more.items)
+      page.next_offset = more.next_offset
+      page.has_more = more.has_more
+    }
     if (current !== generation) return
     items.value = reset ? page.items : [...items.value, ...page.items]
     total.value = page.total
     offset.value = page.next_offset ?? offset.value + page.items.length
     hasMore.value = page.has_more
+    const catalog = { path:route.fullPath, count:items.value.length }
+    window.history.replaceState({...window.history.state,catalog},'')
+    if (backPosition > 0) {
+      await nextTick()
+      if (current === generation) window.scrollTo({top:backPosition, behavior:'instant'})
+    }
   } catch (reason) {
-    if (current === generation) error.value = messageFor(reason)
+    if (current === generation) { error.value = messageFor(reason); retryable.value = true }
   } finally {
     if (current === generation) loading.value = false
   }
@@ -113,12 +136,18 @@ function chooseSort(value: string) {
 }
 
 function applyPrice() {
+  retryable.value = false
   const min = minPrice.value ? Math.round(Number(minPrice.value) * 100) : undefined
   const max = maxPrice.value ? Math.round(Number(maxPrice.value) * 100) : undefined
   if ((min !== undefined && (!Number.isFinite(min) || min < 0)) || (max !== undefined && (!Number.isFinite(max) || max < 0))) {
     error.value = '请输入有效的价格区间。'
     return
   }
+  if (min != null && max != null && min > max) {
+    error.value = '最低价不能高于最高价。'
+    return
+  }
+  error.value = ''
   pushQuery({
     min_price_cents: min === undefined ? undefined : String(min),
     max_price_cents: max === undefined ? undefined : String(max),
@@ -126,7 +155,8 @@ function applyPrice() {
 }
 
 function resetFilters() {
-  void router.replace('/products')
+  if (route.fullPath === '/products') syncFromRoute()
+  else void router.replace('/products')
 }
 
 function loadMore() {
@@ -139,7 +169,7 @@ function loadMore() {
     <div>
       <p class="eyebrow">商品目录</p>
       <h1>挑选一件喜欢的</h1>
-      <p>{{ subtitle }}</p>
+      <p>{{ subtitle }} · 价格及销量仅供演示</p>
     </div>
     <button class="button-text" type="button" @click="resetFilters">重置筛选</button>
   </header>
@@ -171,9 +201,9 @@ function loadMore() {
     </div>
   </section>
 
-  <p v-if="error" class="error" role="alert">{{ error }}</p>
-  <p v-if="loading && !items.length" class="muted section-loading" role="status">正在加载商品…</p>
-  <p v-else-if="!items.length" class="muted section-loading">没有找到匹配的商品，试试调整筛选条件。</p>
+  <p v-if="error" class="error" role="alert">{{ error }} <button v-if="retryable" class="button-secondary" :disabled="loading" @click="load(!items.length)">重试</button></p>
+  <LoadingShape v-if="loading && !items.length" kind="catalog" label="正在加载商品…" />
+  <EmptyResult v-else-if="!items.length && !error" text="没有找到匹配的商品，试试调整筛选条件。" reset @reset="resetFilters" />
   <div v-else class="product-grid store-product-grid">
     <ProductCard v-for="product in items" :key="product.sku" :product="product" />
   </div>
@@ -181,3 +211,15 @@ function loadMore() {
     <button class="button-secondary" :disabled="loading" @click="loadMore">{{ loading ? '加载中…' : '加载更多' }}</button>
   </div>
 </template>
+
+<style scoped>
+@media (max-width: 680px) {
+  .store-filter-panel .filter-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .filter-chips button { flex: none; white-space: nowrap }
+}
+</style>

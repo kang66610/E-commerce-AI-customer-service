@@ -1,8 +1,11 @@
 <script setup lang="ts">
+import { askConfirm } from '../experience'
+import EmptyResult from '../components/EmptyResult.vue'
+import LoadingShape from '../components/LoadingShape.vue'
 import { computed, reactive, ref } from 'vue'
 import { api } from '../api'
 import { write } from '../session'
-import { dateTime, labels, messageFor, money, useListing, type Order, type Page, type Product, type Shipment } from '../workspace'
+import { dateTime, labels, refundLabels, messageFor, money, useListing, type Order, type Page, type Product, type Shipment } from '../workspace'
 
 type Buyer = { id: string; login_name: string; display_name: string }
 const listing = useListing<Order>('/admin/orders', { q: '', status: '' })
@@ -14,8 +17,8 @@ const loadingOptions = ref(false)
 const saving = ref(false)
 const saved = ref('')
 const formError = ref('')
-const confirmCancel = ref(false)
 const trackerId = ref('')
+const refundReference = ref('')
 const paymentReference = ref('')
 const draft = reactive({ customer_id: '', items: [{ product_id: '', quantity: 1 }] })
 const ship = reactive({ carrier: '', tracking_no: '', status: 'pending', last_location: '', last_event_at: '', eta_at: '', delivered_at: '' })
@@ -58,9 +61,9 @@ const toISO = (value: string) => value ? new Date(value).toISOString() : null
 function open(order: Order, clear = true) {
   if (clear) saved.value = ''
   formError.value = ''
-  confirmCancel.value = false
   selection.value = order
   trackerId.value = order.shipment?.tracker_id ?? ''
+  refundReference.value = order.cancel_refund_reference ?? ''
   paymentReference.value = order.stripe_payment_id ?? ''
   const data = order.shipment
   const defaultStatus = order.status === 'delivered' ? 'delivered' : order.status === 'shipped' ? 'in_transit' : 'pending'
@@ -71,9 +74,12 @@ function open(order: Order, clear = true) {
   })
 }
 
-async function saveOrder(action: 'create' | 'shipment' | 'cancel' | 'sync' | 'payment') {
+async function saveOrder(action: 'create' | 'shipment' | 'cancel' | 'sync' | 'payment' | 'refund') {
   const current = selection.value
   if (!current || saving.value) return
+  if (current !== 'new' && action === 'cancel' && !await askConfirm({
+    title:'取消订单？',detail:'订单 ' + current.order_no + ' 将停止发货。已付款订单还需跟进退款。',action:'确认取消订单',cancel:'保留订单',danger:true
+  })) return
   saving.value = true
   formError.value = ''
   try {
@@ -90,12 +96,14 @@ async function saveOrder(action: 'create' | 'shipment' | 'cancel' | 'sync' | 'pa
       result = await write<Order>(`/admin/orders/${current.id}`, 'PATCH', { status: 'cancelled' })
     } else if (current !== 'new' && action === 'sync') {
       result = await write<Order>(`/admin/orders/${current.id}/shipment/sync`, 'POST', { tracker_id: trackerId.value.trim() || null })
+    } else if (current !== 'new' && action === 'refund') {
+      result = await write<Order>(`/admin/orders/${current.id}/cancel-refund`, 'POST', { refund_reference: refundReference.value.trim() })
     } else if (current !== 'new' && action === 'payment') {
       result = await write<Order>(`/admin/orders/${current.id}/payment`, 'POST', { payment_reference: paymentReference.value.trim() })
     } else return
     open(result, false)
     saved.value = { create: '订单已创建。', shipment: '物流信息已更新。', cancel: '订单已取消。',
-      sync: '承运商轨迹已同步。', payment: '订单支付凭证已核对。' }[action]
+      refund: '已核对退款回执。', sync: '承运商轨迹已同步。', payment: '订单支付凭证已核对。' }[action]
     await listing.load()
   } catch (reason) { formError.value = messageFor(reason) }
   finally { saving.value = false }
@@ -117,11 +125,11 @@ const shipmentStatuses: Shipment['status'][] = ['pending', 'in_transit', 'delive
         <label><span class="sr-only">订单状态</span><select v-model="filters.status" @change="listing.search"><option value="">全部状态</option><option v-for="status in ['processing', 'shipped', 'delivered', 'cancelled']" :key="status" :value="status">{{ labels[status] }}</option></select></label>
         <button class="button-secondary">搜索</button>
       </form>
-      <p v-if="error" class="error panel-body" role="alert">{{ error }}</p>
-      <p v-else-if="busy" class="panel-body muted" role="status">正在加载订单…</p>
-      <p v-else-if="!items.length" class="panel-body muted">暂无匹配订单。</p>
-      <div v-else class="table-scroll"><table><thead><tr><th>订单</th><th>顾客</th><th class="numeric">金额</th><th>状态</th><th><span class="sr-only">操作</span></th></tr></thead><tbody>
-        <tr v-for="order in items" :key="order.id"><td><strong class="mono">{{ order.order_no }}</strong><small>{{ dateTime(order.placed_at) }}</small></td><td>{{ order.customer_name }}</td><td class="numeric">{{ money(order.total_cents) }}</td><td><span class="status" :data-state="order.status">{{ labels[order.status] }}</span></td><td><button class="button-text" :disabled="saving" :aria-label="`查看 ${order.order_no}`" @click="open(order)">查看</button></td></tr>
+      <p v-if="error" class="error panel-body" role="alert">{{ error }} <button class="button-secondary" :disabled="busy" @click="listing.load()">重试</button></p>
+      <LoadingShape v-else-if="busy" kind="rows" label="正在加载订单…" />
+      <EmptyResult v-else-if="!items.length" text="暂无匹配订单。" :reset="Object.values(filters).some(Boolean)" @reset="listing.reset" />
+      <div v-else class="table-scroll"><table class="responsive-records"><thead><tr><th>订单</th><th>顾客</th><th class="numeric">金额</th><th>状态</th><th><span class="sr-only">操作</span></th></tr></thead><tbody>
+        <tr v-for="order in items" :key="order.id"><td data-label="订单"><strong class="mono">{{ order.order_no }}</strong><small v-if="order.order_no.startsWith('ORDZM')">模拟订单</small><small>{{ dateTime(order.placed_at) }}</small></td><td data-label="顾客">{{ order.customer_name }}</td><td data-label="金额" class="numeric">{{ money(order.total_cents) }}</td><td data-label="状态"><span class="status" :data-state="order.status">{{ labels[order.status] }}</span><small v-if="order.cancel_refund_status">{{ refundLabels[order.cancel_refund_status] }}</small></td><td data-label="操作"><button class="button-text" :disabled="saving" :aria-label="`查看 ${order.order_no}`" @click="open(order)">查看</button></td></tr>
       </tbody></table></div>
       <div class="table-footer"><span>本页 {{ items.length }} 条</span><div v-if="trail.length > 1 || nextCursor"><button class="button-secondary" :disabled="trail.length < 2 || busy" @click="listing.previous">上一页</button> <button class="button-secondary" :disabled="!nextCursor || busy" @click="listing.next">下一页</button></div></div>
     </section>
@@ -129,7 +137,7 @@ const shipmentStatuses: Shipment['status'][] = ['pending', 'in_transit', 'delive
       <div class="panel-heading"><h2>{{ selection === 'new' ? '新建订单' : selection.order_no }}</h2><button class="button-text" :disabled="saving" @click="selection = null">关闭</button></div>
       <p v-if="formError" class="error panel-body" role="alert">{{ formError }}</p>
       <template v-if="selection === 'new'">
-        <p v-if="loadingOptions" class="panel-body muted" role="status">正在加载顾客与商品…</p>
+        <LoadingShape v-if="loadingOptions" kind="rows" label="正在加载顾客与商品…" />
         <form v-else class="panel-body editor-form" @submit.prevent="saveOrder('create')">
           <label>顾客<select v-model="draft.customer_id" required><option value="" disabled>选择顾客</option><option v-for="buyer in customers" :key="buyer.id" :value="buyer.id">{{ buyer.display_name }}（{{ buyer.login_name }}）</option></select></label>
           <fieldset v-for="(line, index) in draft.items" :key="index" class="line-item"><legend>商品明细 {{ index + 1 }}</legend>
@@ -148,7 +156,7 @@ const shipmentStatuses: Shipment['status'][] = ['pending', 'in_transit', 'delive
           <p class="muted">下单时间 {{ dateTime(selection.placed_at) }}</p>
           <ul><li v-for="item in selection.items" :key="item.sku"><span>{{ item.name }} ×{{ item.quantity }}</span><strong>{{ money(item.unit_price_cents * item.quantity) }}</strong></li></ul>
           <p class="split-line"><span>合计</span><strong>{{ money(selection.total_cents) }}</strong></p>
-          <template v-if="selection.status === 'processing'"><button v-if="!confirmCancel" class="button-text danger" :disabled="saving" @click="confirmCancel = true">取消订单</button><div v-else class="actions"><button class="danger-button" :disabled="saving" @click="saveOrder('cancel')">确认取消订单</button><button class="button-secondary" @click="confirmCancel = false">保留订单</button></div></template>
+          <button v-if="selection.status === 'processing'" class="button-text danger" :disabled="saving" @click="saveOrder('cancel')">取消订单</button>
         </div>
         <form v-if="selection.status !== 'cancelled'" class="panel-body editor-form logistics-form" @submit.prevent="saveOrder('shipment')">
           <h3>物流信息</h3>
@@ -165,6 +173,12 @@ const shipmentStatuses: Shipment['status'][] = ['pending', 'in_transit', 'delive
           <label>EasyPost Tracker ID<input v-model="trackerId" maxlength="100" pattern="trk_[A-Za-z0-9]+" :readonly="Boolean(selection.shipment.tracker_id)" required /></label>
           <p v-if="selection.shipment.tracker_id" class="muted">最近核对 {{ dateTime(selection.shipment.synced_at) }}</p>
           <button class="button-secondary" :disabled="saving || !trackerId.trim()">同步承运商轨迹</button>
+        </form>
+        <form v-if="selection.cancel_refund_status" class="panel-body editor-form logistics-form" @submit.prevent="saveOrder('refund')">
+          <h3>取消退款 · {{ refundLabels[selection.cancel_refund_status] }}</h3>
+          <p>原支付渠道全额退回 {{ money(selection.paid_cents ?? 0) }}。请在支付平台处理后核对回执。</p>
+          <label>Stripe Refund ID<input v-model="refundReference" maxlength="100" pattern="re_[A-Za-z0-9]+" :readonly="selection.cancel_refund_status === 'refunded'" required /></label>
+          <button class="button-secondary" :disabled="saving || !refundReference.trim()">核对退款回执</button>
         </form>
         <form class="panel-body editor-form logistics-form" @submit.prevent="saveOrder('payment')">
           <h3>订单支付凭证</h3>

@@ -11,9 +11,12 @@ from .auth import require_roles
 from .db import get_db
 from .evaluation import evaluation_rows, release_gate, summarize
 from .knowledge import current_version_conditions
-from .models import (Article, ArticleVersion, ChatTurn, Conversation, Message, Order, Product, ReturnCase,
+from .model_usage import summarize_usage
+from .models import (TraceAttempt, Article, ArticleVersion, ChatTurn, Conversation, Message, Order, Product, ReturnCase,
+                     ChatTurnEvent, KbRetrievalLog, ToolCall,
                      EXCHANGE_STATES, ReturnEvent, RETURN_STATES, Shipment, Ticket)
 from .returns import RETURN_LABELS
+from .orders import utc_time
 from .tickets.service import KIND_NAMES, OPEN_TICKET_STATUSES, STATUS_NAMES
 
 
@@ -69,7 +72,7 @@ def snapshot(db, start, end, now):
 
     daily = {(start + timedelta(days=offset)).isoformat():
              {"orders": 0, "order_value_cents": 0, "paid_cents": 0, "conversations": 0,
-              "turns": 0, "tickets": 0, "returns": 0, "refund_cents": 0}
+              "turns": 0, "tickets": 0, "open_tickets": 0, "returns": 0, "refund_cents": 0}
              for offset in range((end - start).days + 1)}
 
     order_day = local_day(Order.placed_at)
@@ -95,14 +98,21 @@ def snapshot(db, start, end, now):
                                  .join(ReturnCase, ReturnCase.id == refunds.c.case_id)
                                  .where(*period(refunds.c.confirmed_at)).group_by(refund_day)):
         daily[str(day)]["refund_cents"] = value or 0
+    cancelled_day = local_day(Order.cancel_refunded_at)
+    for day, value in db.execute(select(cancelled_day, func.sum(Order.paid_cents)).where(
+            Order.cancel_refund_status == "refunded", *period(Order.cancel_refunded_at)).group_by(cancelled_day)):
+        daily[str(day)]["refund_cents"] += value or 0
 
     summary = {key: sum(row[key] for row in daily.values()) for key in next(iter(daily.values()))}
     active, low = db.execute(select(func.count(Product.id),
                                 func.count(case((Product.stock_qty <= 5, Product.id))))
                              .where(Product.status == "active")).one()
     summary.update(active_products=active, low_stock=low)
-    summary["open_tickets"] = db.scalar(select(func.count(Ticket.id)).where(
-        *period(Ticket.created_at), Ticket.status.in_(OPEN_TICKET_STATUSES)))
+    ticket_day = local_day(Ticket.created_at)
+    for day, count in db.execute(select(ticket_day, func.count(Ticket.id)).where(
+            *period(Ticket.created_at), Ticket.status.in_(OPEN_TICKET_STATUSES)).group_by(ticket_day)):
+        daily[str(day)]["open_tickets"] = count
+    summary["open_tickets"] = sum(row["open_tickets"] for row in daily.values())
     summary["overdue_tickets"] = db.scalar(select(func.count(Ticket.id)).where(
         *period(Ticket.created_at), Ticket.status.in_(OPEN_TICKET_STATUSES), Ticket.first_response_at.is_(None),
         Ticket.first_response_due_at <= now))
@@ -145,6 +155,8 @@ def snapshot(db, start, end, now):
             coverage[row["scenario"]] += 1
     return {
         "start": start.isoformat(), "end": end.isoformat(), "as_of": now.isoformat(), "timezone": "Asia/Shanghai",
+        "market_demo_orders": db.scalar(select(func.count(Order.id)).where(
+            *period(Order.placed_at), Order.order_no.like("ORDZM%"))),
         "daily": [{"date": bucket, **values} for bucket, values in daily.items()], "summary": summary,
         "breakdown": {
             "orders": series(status_rows(Order, Order.placed_at), ORDER_STATES), "shipments": shipment,
@@ -171,6 +183,62 @@ def current_snapshot():
 @require_roles("admin")
 def dashboard():
     return current_snapshot()
+
+
+@analytics.get("/insights")
+@require_roles("admin")
+def insights():
+    now = datetime.now(UTC)
+    start, end = requested_period(now)
+    days = (end - start).days + 1
+    if start.toordinal() <= days + 1:
+        abort(400, description="无法计算上期日期。")
+    db = get_db()
+    previous = snapshot(db, start - timedelta(days=days), start - timedelta(days=1), now)
+    lower = datetime.combine(start, time.min, SHOP_TZ).astimezone(UTC)
+    upper = datetime.combine(end + timedelta(days=1), time.min, SHOP_TZ).astimezone(UTC)
+    # Keep drill-down data bounded. Never send message bodies or tool parameters.
+    cohort = (select(ChatTurn.id).where(ChatTurn.created_at >= lower, ChatTurn.created_at < upper)
+              .order_by(ChatTurn.created_at.desc(), ChatTurn.id).limit(5001).cte())
+    first = (select(ChatTurnEvent.turn_id, func.min(ChatTurnEvent.created_at).label("at"))
+             .join(cohort, cohort.c.id == ChatTurnEvent.turn_id)
+             .where(ChatTurnEvent.event_type == "delta").group_by(ChatTurnEvent.turn_id).subquery())
+    rows = db.execute(select(ChatTurn.id, ChatTurn.created_at, ChatTurn.finished_at, ChatTurn.status,
+                             ChatTurn.resolved_feedback, Message.payload_json["trace"], Ticket.kind, first.c.at)
+                      .join(cohort, cohort.c.id == ChatTurn.id)
+                      .outerjoin(Message, (Message.turn_id == ChatTurn.id) & (Message.role == "assistant"))
+                      .outerjoin(Ticket, Ticket.source_turn_id == ChatTurn.id)
+                      .outerjoin(first, first.c.turn_id == ChatTurn.id)
+                      .order_by(ChatTurn.created_at.desc(), ChatTurn.id)).all()
+    turns = {}
+    for tid, created, finished, status, feedback, trace, kind, delta in rows[:5000]:
+        started = utc_time(created)
+        local = started.astimezone(SHOP_TZ)
+        trace = trace or {}
+        turns[tid] = dict(id=str(tid), date=local.date().isoformat(), hour=local.hour, weekday=local.weekday(),
+                          status=status, feedback=feedback, ticket=kind, intents=trace.get("intents") or [],
+                          router=trace.get("router") or "unknown", tools=[], retrieval=[],
+                          elapsed=max(0, round((utc_time(finished)-started).total_seconds()*1000)) if finished else None,
+                          first=max(0, round((utc_time(delta)-started).total_seconds()*1000)) if delta else None)
+    for tid, spans in db.execute(select(TraceAttempt.turn_id, TraceAttempt.spans)
+                                 .join(cohort, cohort.c.id == TraceAttempt.turn_id)):
+        if tid in turns and spans:
+            usage = summarize_usage(spans)
+            if usage["calls"]:
+                totals = turns[tid].setdefault("usage", {})
+                for key, value in usage.items():
+                    totals[key] = totals.get(key, 0) + value
+    for tid, name, status, ms, cost in db.execute(select(
+            ToolCall.turn_id, ToolCall.tool_name, ToolCall.status, ToolCall.elapsed_ms, ToolCall.cost_cents)
+            .join(cohort, cohort.c.id == ToolCall.turn_id)):
+        if tid in turns:
+            turns[tid]["tools"].append(dict(name=name, status=status, ms=ms, cost=cost))
+    for tid, hit in db.execute(select(KbRetrievalLog.turn_id, KbRetrievalLog.hit)
+                               .join(cohort, cohort.c.id == KbRetrievalLog.turn_id)):
+        if tid in turns:
+            turns[tid]["retrieval"].append(hit)
+    return {"previous": previous["summary"], "from": previous["start"], "to": previous["end"],
+            "turns": list(turns.values()), "limited": len(rows) > 5000}
 
 
 def spreadsheet_text(value):

@@ -230,3 +230,66 @@ def test_postgres_failed_turn_releases_conversation_for_a_fresh_attempt(pg_app):
     with Session(pg_app.extensions["db_engine"]) as db:
         assert db.scalar(select(Ticket.id).where(Ticket.source_turn_id == failed_id)) is None
         assert db.scalar(select(Ticket.id).where(Ticket.source_turn_id == retry_id)) is not None
+
+
+def test_postgres_vector_hit_beyond_2000_chunks(pg_app, monkeypatch):
+    from app import rag
+    from app.db import get_db
+    from app.models import ArticleVersion, KbChunk
+
+    vector = [1.0] + [0.0] * (rag.EMBEDDING_DIM - 1)
+    monkeypatch.setitem(pg_app.config, "RAG_ENABLED", True)
+    monkeypatch.setattr(rag, "embed_query", lambda _: vector)
+    monkeypatch.setattr(rag, "rerank", lambda q, docs: [float("target2050" in d) for d in docs])
+    with pg_app.app_context():
+        db = get_db()
+        version = db.scalar(select(ArticleVersion.id).where(*rag.current_versions(datetime.now(UTC))))
+        db.add_all(KbChunk(version_id=version, chunk_no=n+5000, body="target2050" if n == 2050 else "noise",
+                           embedding=vector if n == 2050 else None) for n in range(1, 2051))
+        db.flush()
+        items, meta = rag.retrieve_knowledge("unrelated", log=False)
+        assert meta["mode"] == "hybrid" and items[0]["body"] == "target2050"
+        db.rollback()
+
+
+def test_postgres_direct_handoff_excludes_late_write(pg_app):
+    owner = signed_in(pg_app, "customer1")
+    path = conversation(owner)
+    _, turn_id = submit(owner, path, "请查订单")
+    engine = pg_app.extensions["db_engine"]
+    lease = worker.claim_one(engine)
+    assert lease.turn_id == turn_id
+    body = {"client_message_id": str(uuid4())}
+    first = change(owner, "POST", path+"/handoff", body)
+    assert first.status_code == 200
+    assert change(owner, "POST", path+"/handoff", body).json == first.json
+    assert not worker.finalize(engine, lease, answer={})
+    assert len(owner.get("/api/v1"+path+"/tickets").json["items"]) == 1
+
+
+def test_postgres_timed_out_cancel_is_rolled_back(pg_app, monkeypatch):
+    from dataclasses import replace
+    from app import tools
+    from app.models import Order, ToolCall
+
+    owner = signed_in(pg_app, "customer1")
+    path = conversation(owner)
+    submit(owner, path, "帮我取消 ORD002")
+    execute(pg_app)
+    assert timeline(owner, path)[-1]["payload"]["confirmation"]["expected"] == "确认取消"
+    spec = tools.TOOLS["cancel_order"]
+    clock = tools.monotonic
+
+    def slow(*args):
+        value = spec.handler(*args)
+        monkeypatch.setattr(tools, "monotonic", lambda: clock() + 100)
+        return value
+
+    monkeypatch.setitem(tools.TOOLS, "cancel_order", replace(spec, handler=slow))
+    _, tid = submit(owner, path, "确认取消")
+    execute(pg_app)
+    assert "超时" in timeline(owner, path)[-1]["text"]
+    with Session(pg_app.extensions["db_engine"]) as db:
+        assert db.scalar(select(Order.status).where(Order.order_no == "ORD002")) == "processing"
+        assert db.scalar(select(ToolCall.status).where(ToolCall.turn_id == tid,
+                                                       ToolCall.tool_name == "cancel_order")) == "timeout"

@@ -5,6 +5,8 @@ export type StoreProduct = {
   brand: string | null
   price_cents: number
   in_stock: boolean
+  sold_units: number
+  description: string
   stock_qty: number
   attributes: Record<string, string>
 }

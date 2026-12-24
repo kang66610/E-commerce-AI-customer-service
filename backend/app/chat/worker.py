@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 import json
 import logging
 from time import monotonic, sleep
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import click
 from flask import current_app
@@ -19,10 +19,13 @@ from sqlalchemy.orm import Session
 
 from ..conversation_graph.graph import (NODE_LABELS, ActorContext, build_graph, reply_with_action_outcome,
                                         reply_with_ticket_outcome)
+from ..conversation_graph.supervisor import model_advisor
 from ..conversation_graph.router import model_router, reply_composer
 from ..models import ChatTurn, ChatTurnEvent, Conversation, Message, Ticket, User
 from ..orders import utc_time
-from ..tools import ToolError, invoke_write_tool, write_ticket_tool
+from ..models import TraceAttempt, WorkerHeartbeat
+from ..tracing import attempt, measured
+from ..tools import lock_owned_order, order_revision, ToolError, invoke_write_tool, write_ticket_tool
 from ..conversation_graph.planning import planner
 from ..conversation_graph.router import CATEGORY_ATTRIBUTES, resolve_route
 from .storage import append_message
@@ -55,6 +58,10 @@ def claim_one(engine):
         )).order_by(ChatTurn.created_at, ChatTurn.id).limit(1).with_for_update(skip_locked=True))
         if turn is None:
             return None
+        if turn.attempt_no:
+            stale = db.get(TraceAttempt, (turn.id, turn.attempt_no))
+            if stale and stale.outcome == "running":
+                stale.outcome, stale.issue = "expired", True
         if turn.attempt_no >= MAX_ATTEMPTS:
             turn.status, turn.error_code = "failed", "TURN_ATTEMPTS_EXHAUSTED"
             turn.lease_until, turn.finished_at = None, now
@@ -63,9 +70,12 @@ def claim_one(engine):
         turn.attempt_no += 1
         turn.started_at, turn.lease_until = now, now + LEASE_LENGTH
         delay_ms = max(0, round((now - utc_time(turn.created_at)).total_seconds() * 1000))
+        db.add(TraceAttempt(turn_id=turn.id, attempt=turn.attempt_no, started_at=now,
+                            outcome="running", issue=False, spans=[{"name": "queue", "ms": delay_ms, "status": "ok"}]))
         return Claim(turn.id, turn.conversation_id, turn.attempt_no, delay_ms)
 
 
+@measured("context")
 def load_input(engine, claim):
     with Session(engine) as db:
         conversation = db.get(Conversation, claim.conversation_id)
@@ -135,7 +145,12 @@ def confirmed_action(db, conversation, turn, action):
     if (pending.get("kind") != "action_confirm" or pending.get("action") != action.get("tool")
             or pending.get("params") != action.get("params")):
         return False
-    if message.text.strip(" 。！!\n") not in {pending.get("expected"), "确认"}:
+    if message.text.strip(" 。！!\n") != pending.get("expected"):
+        return False
+    if not pending.get("expires_at") or datetime.fromisoformat(pending["expires_at"]) <= datetime.now(UTC):
+        return False
+    order = lock_owned_order(db, conversation.customer_id, pending["order_no"])
+    if order is None or pending.get("revision") != order_revision(order):
         return False
     previous = list(db.scalars(select(Message).where(Message.conversation_id == conversation.id,
                Message.seq < message.seq, Message.turn_id.is_not(None)).order_by(Message.seq.desc()).limit(6)))
@@ -144,6 +159,7 @@ def confirmed_action(db, conversation, turn, action):
     return bool(user_turn and user_turn == reply_turn and pending.get("prompt_turn_id") == str(reply_turn))
 
 
+@measured("commit")
 def finalize(engine, claim, answer=None, permanent_error=None):
     with Session(engine) as db, db.begin():
         conversation = db.get(Conversation, claim.conversation_id, with_for_update=True)
@@ -188,6 +204,8 @@ def finalize(engine, claim, answer=None, permanent_error=None):
             if action := answer.get("action_proposal"):
                 try:
                     confirmed = confirmed_action(db, conversation, turn, action)
+                    if not confirmed:
+                        raise ToolError("确认已失效或订单已变化，请重新核对后提交。")
                     value = invoke_write_tool(action["tool"], db, conversation, turn, action["params"],
                                               confirmed=confirmed)
                 except ToolError as error:
@@ -255,15 +273,22 @@ def process_one(application, graph):
     claim = claim_one(engine)
     if claim is None:
         return False
+    with attempt(engine, claim) as tracking:
+        return execute_claim(application, graph, engine, claim, tracking)
+
+
+def execute_claim(application, graph, engine, claim, tracking):
     started = monotonic()
     publish = event_publisher(engine, claim)
     try:
         snapshot = load_input(engine, claim)
         if snapshot is None:
+            tracking["outcome"] = "account_unavailable"
             finalize(engine, claim, permanent_error="ACCOUNT_UNAVAILABLE")
             return True
         customer_id, state = snapshot
         if not publish("status", {"status": "running", "attempt": claim.attempt_no}):
+            tracking["outcome"] = "superseded"
             return True
         answer = None
         nodes = 0
@@ -285,14 +310,12 @@ def process_one(application, graph):
                                      "deferred": delta.get("deferred", [])})
                 elif name == "reply":
                     answer = delta
-                else:
-                    nodes += 1
-                    entries = (delta.get("trace") or {}).get("nodes") or []
-                    node = entries[-1] if entries else {
-                        "node": name, "label": NODE_LABELS.get(name, name), "status": "OK", "elapsed_ms": 0}
-                    if name == "order" and preview_tracking and node["status"] == "OK":
-                        node = {**node, "preview": delta["results"][-1]["data"]["text"]}
-                    publish("node", node)
+                elif name == "verifier":
+                    for node in delta["trace"]["nodes"][nodes:]:
+                        if node["node"] == "order" and preview_tracking and node["status"] == "OK":
+                            node = {**node, "preview": delta["accepted"]["order"][-1]["data"]["text"]}
+                        publish("node", node)
+                        nodes += 1
         if answer is None or not (answer.get("answer") or answer.get("ticket_proposal")
                                   or answer.get("action_proposal")):
             raise RuntimeError("Turn returned no reply")
@@ -305,6 +328,10 @@ def process_one(application, graph):
             answer["preference_revision"] = state["preference_revision"]
             answer["preference_updates"] = extract_preferences(state["text"])
         applied = finalize(engine, claim, answer=answer)
+        if not applied:
+            tracking["outcome"] = "superseded"
+        elif not any(s["name"] == "reply" for s in tracking["spans"]):
+            tracking["outcome"] = "incomplete"
         trace = answer["payload"]["trace"]
         LOGGER.info("support_turn %s", json.dumps({
             "turn_id": str(claim.turn_id), "attempt": claim.attempt_no, "queue_ms": claim.queued_ms,
@@ -315,6 +342,7 @@ def process_one(application, graph):
             "saved": applied, "elapsed_ms": round((monotonic() - started) * 1000),
         }))
     except Exception as error:
+        tracking.update(error=type(error).__name__, outcome="failed")
         LOGGER.warning("Text support turn %s attempt %s failed (%s) elapsed_ms=%d", claim.turn_id, claim.attempt_no,
                        type(error).__name__, (monotonic() - started) * 1000)
         finalize(engine, claim)
@@ -344,6 +372,13 @@ def checkpoint_store(application):
         yield saver
 
 
+def heartbeat(engine, worker_id, now=None):
+    now = now or datetime.now(UTC)
+    with Session(engine) as db, db.begin():
+        db.merge(WorkerHeartbeat(worker_id=worker_id, last_seen=now))
+        db.query(WorkerHeartbeat).filter(WorkerHeartbeat.last_seen < now - timedelta(days=1)).delete()
+
+
 @click.command("run-worker")
 @click.option("--once", is_flag=True, help="Process up to one queued turn, then exit.")
 @click.option("--local-routing", is_flag=True, help="Use local text routing even when a model is configured.")
@@ -357,15 +392,26 @@ def run_worker(once, local_routing, poll_interval):
     classifier = None if local_routing else model_router(application.config)
     composer = None if local_routing else reply_composer(application.config)
     with checkpoint_store(application) as checkpointer:
-        graph = build_graph(checkpointer, classifier, composer)
+        graph = build_graph(checkpointer, classifier, composer, model_advisor(application.config) if classifier else None)
+        if not once and application.config["RAG_ENABLED"]:
+            from ..embeddings import embed_query, rerank
+            # Warm both local encoders before advertising readiness.
+            embed_query("配送")
+            rerank("配送", ["配送说明"])
         click.echo("Text support worker ready. Classifier: " + ("configured model" if classifier else "local routing"))
         if once:
             process_one(application, graph)
             return
+        engine = engine_for(application)
+        worker_id = str(uuid4())
+        next_heartbeat = 0
         while True:
             try:
+                if monotonic() >= next_heartbeat:
+                    heartbeat(engine, worker_id)
+                    next_heartbeat = monotonic() + 10
                 if process_one(application, graph):
                     continue
             except SQLAlchemyError as error:
                 LOGGER.warning("Text support queue temporarily unavailable (%s)", type(error).__name__)
-            sleep(poll_interval)
+            sleep(min(poll_interval, 10))

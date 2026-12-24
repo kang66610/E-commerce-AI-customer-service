@@ -18,7 +18,8 @@ from .auth import require_roles
 from .catalog import recommend_products
 from .db import get_db
 from .models import Order, Ticket, ToolCall, User
-from .orders import get_tracking, order_payment_evidence, serialize_order
+from .tracing import tool_event
+from .orders import get_tracking, order_payment_evidence, record_cancellation, serialize_order
 from .tickets.service import TicketProposalRejected, open_or_reuse
 
 
@@ -83,6 +84,8 @@ class LogisticsResult(BaseModel):
 
 
 class OrderResult(BaseModel):
+    cancel_refund_status: str | None = None
+    revision: str = ""
     order_no: str
     status: str
     placed_at: str | None
@@ -156,6 +159,7 @@ class CancelResult(BaseModel):
     order_no: str
     status: str
     cancelled: bool
+    refund_pending: bool = False
 
 
 class AddressUpdate(OrderQuery):
@@ -192,9 +196,16 @@ class Tool:
     replay: Callable | None = None
 
 
+def order_revision(row):
+    from hashlib import sha256
+    values = (row.id, row.status, row.shipping_address, row.stripe_payment_id, row.paid_cents,
+              row.total_cents, row.updated_at, row.cancel_refund_status)
+    return sha256(repr(values).encode()).hexdigest()
+
+
 def query_order(actor, params):
     row = get_db().scalar(select(Order).where(Order.order_no == params.order_no, Order.customer_id == actor))
-    return serialize_order(row) if row else None
+    return {**serialize_order(row), "revision": order_revision(row)} if row else None
 
 
 def search_products(_actor, params):
@@ -241,11 +252,13 @@ def cancel_order(db, conversation, turn, params):
     if order is None:
         raise ToolError("未找到该订单。", "not_found")
     if order.status == "cancelled":
-        return CancelResult(order_no=order.order_no, status=order.status, cancelled=True)
+        return CancelResult(order_no=order.order_no, status=order.status, cancelled=True,
+                            refund_pending=order.cancel_refund_status == "pending")
     if order.status != "processing" or order.shipment is not None:
         raise ToolError("订单已进入发货流程，无法直接取消，请转人工处理。", "rejected")
-    order.status = "cancelled"
-    return CancelResult(order_no=order.order_no, status=order.status, cancelled=True)
+    record_cancellation(order)
+    return CancelResult(order_no=order.order_no, status=order.status, cancelled=True,
+                            refund_pending=order.cancel_refund_status == "pending")
 
 
 def modify_shipping_address(db, conversation, turn, params):
@@ -263,7 +276,7 @@ def request_refund(db, conversation, turn, params):
     if order is None:
         raise ToolError("未找到该订单。", "not_found")
     if order.status == "cancelled":
-        raise ToolError("该订单已取消，无需重复退款。", "rejected")
+        raise ToolError("订单已取消，请在我的订单核对退款状态。", "rejected")
     proposal = {"kind": "after_sale", "order_no": params.order_no, "service_kind": "return",
                 "item_sku": params.item_sku.upper() if params.item_sku else None,
                 "summary": f"退款申请：{params.reason}", "handoff": {"refund_requested": True}}
@@ -357,6 +370,7 @@ def statement_timeout(db, milliseconds):
 
 def audit_record(name, actor, turn_id, status, started, attempts, **fields):
     spec = TOOLS[name]
+    tool_event(name, round((monotonic() - started) * 1000), status, attempts)
     return ToolCall(tool_name=name, actor_id=actor, turn_id=turn_id, risk=spec.risk,
                     status=status, elapsed_ms=round((monotonic() - started) * 1000),
                     cost_cents=spec.cost_cents, attempts=attempts, **fields)
@@ -430,8 +444,9 @@ def invoke_write_tool(name, db, conversation, turn, payload, *, confirmed=False)
             statement_timeout(db, spec.timeout_ms)
             value = spec.handler(db, conversation, turn, params)
             output_of(spec, value)
-        if (monotonic() - started) * 1000 >= spec.timeout_ms:
-            raise ToolError("工具执行已超时。", "timeout")
+            db.flush()
+            if (monotonic() - started) * 1000 >= spec.timeout_ms:
+                raise ToolError("工具执行已超时。", "timeout")
         return value
 
     try:

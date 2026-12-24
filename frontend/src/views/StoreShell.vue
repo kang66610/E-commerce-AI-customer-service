@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ThemePicker from "../components/ThemePicker.vue"
 import { onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { PhHeadset, PhMagnifyingGlass, PhPackage, PhSignOut, PhUser, PhX } from '@phosphor-icons/vue'
@@ -35,6 +36,10 @@ function submitSearch() {
 function clearSearch() {
   query.value = ''
   searchBox.value?.focus()
+  if (route.path === '/products' && typeof route.query.q === 'string') {
+    const { q: _dropped, ...remaining } = route.query
+    void router.replace({ path: '/products', query: remaining })
+  }
 }
 
 async function logout() {
@@ -42,7 +47,7 @@ async function logout() {
   try {
     await signOut()
     await router.replace('/login')
-  } finally {
+  } catch (reason) { error.value = messageFor(reason) } finally {
     busy.value = false
   }
 }
@@ -64,6 +69,7 @@ async function logout() {
             <span class="brand-mark" aria-hidden="true">千</span>
             <span>千姬商城<small>QIANJI RETAIL</small></span>
           </RouterLink>
+          <ThemePicker />
           <form class="store-search" role="search" @submit.prevent="submitSearch">
             <label class="sr-only" for="store-search-input">搜索全部商品</label>
             <PhMagnifyingGlass :size="20" aria-hidden="true" />

@@ -5,7 +5,7 @@ from time import monotonic, sleep
 from uuid import UUID
 
 from flask import Blueprint, Response, abort, current_app, g, request, stream_with_context
-from pydantic import Field, model_validator
+from pydantic import Field, StrictBool, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -14,8 +14,9 @@ from ..db import get_db
 from ..http import Input, read_input
 from ..models import ChatTurn, ChatTurnEvent, Conversation, ImageAttachment, Message, Ticket
 from ..orders import date_json
+from ..models import TraceAttempt
 from ..tickets.api import ticket_json
-from ..tickets.service import conversation_tickets
+from ..tickets.service import conversation_tickets, open_or_reuse, ticket_block
 from .images import InvalidImage, MAX_IMAGE_BYTES, normalize_image
 from .storage import append_message, get_active_turn
 
@@ -23,7 +24,16 @@ from .storage import append_message, get_active_turn
 chat = Blueprint("chat", __name__, url_prefix="/api/v1/conversations")
 
 
+class Feedback(Input):
+    resolved: StrictBool
+
+
+class HandoffInput(Input):
+    client_message_id: UUID
+
+
 class TurnInput(Input):
+    confirmation_id: UUID | None = None
     client_message_id: UUID
     text: str = Field(default="", max_length=2000)
     attachment_id: UUID | None = None
@@ -169,7 +179,10 @@ def messages(conversation_id):
             abort(404, description="未找到该工单。")
         query = query.where(Message.ticket_id == ticket_id)
     rows = list(get_db().scalars(query.order_by(Message.seq).limit(limit + 1)))
+    feedback = dict(get_db().execute(select(ChatTurn.id, ChatTurn.resolved_feedback).where(
+        ChatTurn.id.in_([item.turn_id for item in rows if item.role == "assistant"]))).all())
     items = [{"id": str(item.id), "seq": item.seq, "turn_id": str(item.turn_id) if item.turn_id else None,
+              "feedback": feedback.get(item.turn_id) if item.role == "assistant" else None,
               "ticket_id": str(item.ticket_id) if item.ticket_id else None,
               "attachment_id": str(item.attachment_id) if item.attachment_id else None,
               "role": item.role, "text": item.text, "payload": item.payload_json, "created_at": date_json(item.created_at)}
@@ -185,6 +198,69 @@ def linked_tickets(conversation_id):
     return {"items": [ticket_json(ticket, detailed=True) for ticket in rows]}
 
 
+@chat.put("/<uuid:conversation_id>/turns/<uuid:turn_id>/feedback")
+def feedback(conversation_id, turn_id):
+    conversation = find_conversation(conversation_id)
+    body = read_input(Feedback)
+    db = get_db()
+    turn = db.scalar(select(ChatTurn).where(ChatTurn.id == turn_id,
+                     ChatTurn.conversation_id == conversation.id).with_for_update())
+    if not turn:
+        abort(404)
+    if turn.status != "completed":
+        abort(409, description="请等待本轮回复完成。")
+    turn.resolved_feedback = body.resolved
+    db.commit()
+    return {"resolved": body.resolved}
+
+
+@chat.post("/<uuid:conversation_id>/handoff")
+def handoff(conversation_id):
+    body = read_input(HandoffInput)
+    conversation = find_conversation(conversation_id, lock=True)
+    db = get_db()
+    digest = sha256(b"\x00handoff").hexdigest()
+    previous = db.scalar(select(ChatTurn).where(ChatTurn.conversation_id == conversation.id,
+                                               ChatTurn.client_message_id == body.client_message_id))
+    if previous:
+        if previous.input_hash != digest:
+            return conflict("IDEMPOTENCY_CONFLICT", "该消息编号已使用。", previous)
+        return turn_json(db, previous)
+    now = datetime.now(UTC)
+    active = db.scalar(select(ChatTurn).where(ChatTurn.conversation_id == conversation.id,
+                       ChatTurn.status.in_(("queued", "running"))).with_for_update())
+    if active:
+        previous_trace = db.get(TraceAttempt, (active.id, active.attempt_no), with_for_update=True)
+        if previous_trace and previous_trace.outcome == "running":
+            previous_trace.outcome, previous_trace.issue = "superseded", True
+        active.status, active.error_code = "failed", "HUMAN_HANDOFF"
+        active.finished_at, active.lease_until = now, None
+        db.flush()
+    summary = db.scalar(select(Message.text).where(Message.conversation_id == conversation.id,
+                        Message.role == "customer").order_by(Message.seq.desc()).limit(1))
+    turn = ChatTurn(conversation_id=conversation.id, client_message_id=body.client_message_id,
+                    input_hash=digest, status="completed", started_at=now, finished_at=now)
+    db.add(turn)
+    db.flush()
+    if conversation.next_message_seq == 1:
+        conversation.title = "人工咨询"
+    conversation.context_json = {k: v for k, v in conversation.context_json.items() if not k.endswith("pending")}
+    append_message(db, conversation, turn, "customer", "转人工")
+    ticket, created = open_or_reuse(db, conversation, turn, {"kind": "general",
+        "summary": summary or "顾客请求人工服务", "handoff": {"direct": True}})
+    message = "已转人工，" if created else "已关联现有人工工单。"
+    append_message(db, conversation, turn, "assistant", f"{message}工单 {ticket.ticket_no} 正在等待客服处理。",
+                   {"blocks": [ticket_block(ticket)], "trace": {"action": "general",
+                   "ticket_no": ticket.ticket_no, "router": "direct"}}, ticket_id=ticket.id)
+    db.flush()
+    db.add(TraceAttempt(turn_id=turn.id, attempt=0, started_at=now, outcome="completed",
+          issue=False, spans=[{"name": "handoff", "status": "ok", "offset_ms": 0,
+          "ms": round((datetime.now(UTC)-now).total_seconds()*1000)}]))
+    response = turn_json(db, turn)
+    db.commit()
+    return response
+
+
 @chat.post("/<uuid:conversation_id>/turns")
 def submit(conversation_id):
     body = read_input(TurnInput)
@@ -194,6 +270,8 @@ def submit(conversation_id):
     if body.attachment_id:
         find_attachment(db, conversation.id, body.attachment_id)
         serialized = "\x00" + json.dumps([str(body.attachment_id), body.text], ensure_ascii=False)
+    if body.confirmation_id:
+        serialized += "\x00" + str(body.confirmation_id)
     digest = sha256(serialized.encode("utf-8")).hexdigest()
     previous = db.scalar(select(ChatTurn).where(
         ChatTurn.conversation_id == conversation.id, ChatTurn.client_message_id == body.client_message_id))
@@ -205,6 +283,12 @@ def submit(conversation_id):
     if pending is not None:
         return conflict("TURN_IN_PROGRESS", "上一条消息正在处理。", pending)
 
+    if body.confirmation_id:
+        prompt = conversation.context_json.get("pending") or {}
+        if (prompt.get("kind") != "action_confirm" or prompt.get("prompt_turn_id") != str(body.confirmation_id)
+                or prompt.get("expected") != body.text or body.attachment_id
+                or datetime.fromisoformat(prompt["expires_at"]) <= datetime.now(UTC)):
+            abort(409, description="操作确认已失效，请重新发起。")
     turn = ChatTurn(conversation_id=conversation.id, client_message_id=body.client_message_id, input_hash=digest)
     db.add(turn)
     db.flush()

@@ -1,5 +1,6 @@
 import { shallowRef } from 'vue'
 import { api, ApiError } from './api'
+import { notify, pendingWrites } from './experience'
 
 export type Role = 'customer' | 'staff' | 'admin'
 type User = { id: string; display_name: string; role: Role }
@@ -26,11 +27,26 @@ async function csrfHeaders() {
 }
 
 export async function write<T>(path: string, method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', values?: object) {
-  return api<T>(path, {
-    method,
-    headers: await csrfHeaders(),
-    body: values instanceof FormData ? values : values === undefined ? undefined : JSON.stringify(values),
-  })
+  pendingWrites.value++
+  try {
+    const result = await api<T>(path, {
+      method,
+      headers: await csrfHeaders(),
+      body: values instanceof FormData ? values : values === undefined ? undefined : JSON.stringify(values),
+    })
+    if (path.endsWith('/feedback')) notify('感谢反馈')
+    else if (path.startsWith('/customer/preferences')) notify(method === 'DELETE' ? '偏好已删除' : '偏好设置已更新')
+    else if (path.endsWith('/replies')) notify('消息已发送')
+    else if (path.endsWith('/return-actions') || path.endsWith('/return-shipment')) notify('售后进度已更新')
+    else if (path.startsWith('/admin/orders')) notify('订单信息已更新')
+    else if (path.startsWith('/admin/products')) notify('商品信息已保存')
+    else if (path.endsWith('/publish')) notify('版本已发布')
+    return result
+  } catch (reason) {
+    if (reason instanceof ApiError && reason.status === 0) notify('连接中断，请核对提交结果后再重试。',true)
+    else if (!(reason instanceof ApiError && reason.status === 401)) notify('提交未完成，请查看页面提示。',true)
+    throw reason
+  } finally { pendingWrites.value-- }
 }
 
 export async function signIn(loginName: string, password: string) {

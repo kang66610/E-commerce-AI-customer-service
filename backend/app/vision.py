@@ -10,6 +10,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
 from .model_options import chat_options
+from .tracing import measured
 
 
 LOGGER = logging.getLogger(__name__)
@@ -122,6 +123,7 @@ def local_model(directory):
     return LocalVision(directory)
 
 
+@measured("model.vision")
 def remote_observation(content, categories, config):
     from langchain_openai import ChatOpenAI
 
@@ -138,7 +140,7 @@ def remote_observation(content, categories, config):
 
 
 def classify_image(content, categories, config):
-    if config.get("VISION_MODEL") and config.get("CHAT_MODEL_API_KEY"):
+    if config.get("ALLOW_REMOTE_IMAGES") and config.get("VISION_MODEL") and config.get("CHAT_MODEL_API_KEY"):
         started = monotonic()
         try:
             result = remote_observation(content, categories, config)

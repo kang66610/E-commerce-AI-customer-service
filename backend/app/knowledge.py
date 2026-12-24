@@ -86,8 +86,9 @@ def retrieve_faq(question, topics, category, moment=None):
         return []
     query = (select(Article, ArticleVersion).join(ArticleVersion)
              .where(*current_version_conditions(moment or datetime.now(UTC))).order_by(Article.article_key))
-    scope = ArticleVersion.scope_json["category"].as_string()
-    query = query.where(or_(scope.is_(None), scope == category))
+    if category:
+        scope = ArticleVersion.scope_json["category"].as_string()
+        query = query.where(or_(scope.is_(None), scope == category))
     if topics:
         query = query.where(Article.topic.in_(topics))
     best = {}
@@ -146,8 +147,9 @@ def find_faq(term="", topic="", category="", cursor="", limit=20):
              .where(*current_version_conditions(datetime.now(UTC)),
                     or_(matching_text(term, ArticleVersion.title, ArticleVersion.body), match_alias)))
     category = category.strip()[:64]
-    category_field = ArticleVersion.scope_json["category"].as_string()
-    query = query.where(or_(category_field.is_(None), category_field == category))
+    if category:
+        category_field = ArticleVersion.scope_json["category"].as_string()
+        query = query.where(or_(category_field.is_(None), category_field == category))
     if topic:
         query = query.where(Article.topic == topic)
     if cursor:

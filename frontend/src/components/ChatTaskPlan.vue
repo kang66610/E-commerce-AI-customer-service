@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { PlanningStep } from '../chat'
 
-defineProps<{ steps: PlanningStep[]; historical?: boolean; live?: boolean }>()
+const props = defineProps<{ steps: PlanningStep[]; historical?: boolean; live?: boolean }>()
 
+const processed = computed(() => props.steps.filter(step => ['completed','blocked','skipped'].includes(step.status)).length)
 const names: Record<string, string> = {
   purchase: '定位历史订单商品', exchange_eligibility: '核对换货条件', return_eligibility: '核对退货资格',
   alternatives: '比较同类商品', confirmation: '确认售后申请', submit_after_sale: '复核并提交售后申请',
@@ -21,7 +23,9 @@ function statusLabel(step: PlanningStep, historical: boolean) {
 
 <template>
   <section class="task-plan" aria-label="动态任务计划" :aria-live="live ? 'polite' : undefined">
-    <h3>动态任务计划</h3>
+    <details :open="live || processed !== steps.length || steps.some(step => step.status === 'blocked')">
+    <summary>动态任务计划 · 已处理 {{ processed }}/{{ steps.length }} 项</summary>
+    <progress aria-label="计划进度" :value="processed" :max="steps.length" />
     <ol>
       <li v-for="step in steps" :key="step.key" :data-step-status="step.status">
         <div class="task-step">
@@ -31,12 +35,14 @@ function statusLabel(step: PlanningStep, historical: boolean) {
         <p v-if="step.detail">{{ step.detail }}</p>
       </li>
     </ol>
+    </details>
   </section>
 </template>
 
 <style scoped>
 .task-plan { margin: .55rem 0; padding: .7rem .85rem; border: 1px solid var(--line); border-radius: .85rem; background: #f4faffbb; }
-.task-plan h3 { margin: 0 0 .45rem; font-size: .86rem; }
+progress { width:100%; accent-color:#3284ca; height:.5rem }
+.task-plan summary { cursor:pointer; font-weight:600; margin: 0 0 .45rem; font-size: .86rem; }
 .task-plan ol { margin: 0; padding-inline-start: 1.15rem; }
 .task-plan li { padding: .32rem 0; font-size: .79rem; }
 .task-plan li + li { border-top: 1px solid var(--line); }

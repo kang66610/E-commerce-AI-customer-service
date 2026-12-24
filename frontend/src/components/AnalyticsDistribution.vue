@@ -2,7 +2,8 @@
 import { computed, ref, watch } from 'vue'
 
 type Count = { key: string; label: string; count: number }
-const props = defineProps<{ title: string; items: Count[]; mode: 'ring' | 'bar' }>()
+const props = defineProps<{ drillable?:boolean; title: string; items: Count[]; mode: 'ring' | 'bar' }>()
+const emit = defineEmits<{choose:[value:string]}>()
 const palette = ['#4686b8', '#4b9e92', '#8579b8', '#b98950', '#a9637e', '#719967', '#5c899e', '#ad775e', '#7481a9']
 const formatter = new Intl.NumberFormat('zh-CN')
 const percentages = new Intl.NumberFormat('zh-CN', { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 })
@@ -71,7 +72,9 @@ watch(() => props.mode, () => { pointerKey.value = focusKey.value = null })
       </div>
       <ul class="distribution-legend" :aria-label="`${title}明细`">
         <li v-for="item in segments" :key="item.key" :tabindex="item.count > 0 ? 0 : undefined"
-          :class="{ 'distribution-active': highlighted?.key === item.key }"
+          :class="{ 'distribution-active': highlighted?.key === item.key, drillable }"
+          :role="drillable ? 'button' : undefined" @click="drillable && item.count && emit('choose',item.key)"
+          @keydown.enter.prevent="drillable && item.count && emit('choose',item.key)" @keydown.space.prevent="drillable && item.count && emit('choose',item.key)"
           @focus="focusKey = item.count > 0 ? item.key : null" @blur="focusKey = null"
           @pointerenter="pointerKey = item.count > 0 ? item.key : null" @pointerleave="pointerKey = null">
           <span class="distribution-dot" :style="{ backgroundColor: item.color }" aria-hidden="true"></span>
@@ -84,7 +87,8 @@ watch(() => props.mode, () => { pointerKey.value = focusKey.value = null })
       </ul>
     </div>
     <ul v-else class="distribution-bars" :aria-label="`${title}明细`">
-      <li v-for="item in items" :key="item.key">
+      <li v-for="item in items" :key="item.key" :class="{drillable}" :role="drillable ? 'button' : undefined" :tabindex="drillable && item.count ? 0 : undefined"
+        @click="drillable && item.count && emit('choose', item.key)" @keydown.enter.prevent="drillable && item.count && emit('choose', item.key)" @keydown.space.prevent="drillable && item.count && emit('choose', item.key)">
         <div><span>{{ item.label }}</span><strong class="numeric">{{ formatter.format(item.count) }}</strong></div>
         <div class="distribution-track" aria-hidden="true"><span :style="{ width: `${item.count / maximum * 100}%` }"></span></div>
       </li>
@@ -93,6 +97,8 @@ watch(() => props.mode, () => { pointerKey.value = focusKey.value = null })
 </template>
 
 <style scoped>
+.drillable { cursor:pointer }
+.drillable:hover { background:#e7f3ff }
 .distribution-chart { container-type: inline-size; }
 .distribution-empty { color: var(--muted); font-size: .82rem; padding-block: .3rem; }
 .distribution-ring-layout { display: grid; grid-template-columns: minmax(5.4rem, .86fr) minmax(0, 1.15fr); gap: .8rem; align-items: center; }

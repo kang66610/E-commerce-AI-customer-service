@@ -611,3 +611,32 @@ def test_a_turn_runs_at_most_three_business_branches(client):
     assert "tracking" in types and "product" in types and "ticket" in types
     assert answer["payload"]["citations"] == []
     assert "下一条消息" in answer["text"]
+
+
+def test_help_center_lists_scoped_policies_without_category_filter(client):
+    from app.knowledge import retrieve_faq
+
+    login(client, "admin")
+    article = change(client, "POST", "/admin/kb/articles", {"article_key": "watch-care", "topic": "general"}).json
+    path = f"/admin/kb/articles/{article['id']}/versions"
+    draft = change(client, "POST", path, {
+        "title": "手表外观保养", "body": "手表应避免接触强磁场与高温蒸汽。", "aliases": ["手表保养"], "category": "手表",
+    }).json
+    assert change(client, "POST", f"{path}/{draft['id']}/publish").status_code == 200
+    login(client, "customer1")
+
+    def keys(query=""):
+        response = client.get("/api/v1/customer/faq" + query)
+        assert response.status_code == 200, response.json
+        return [item["article_key"] for item in response.json["items"]]
+
+    assert "watch-care" in keys()
+    assert "watch-care" in keys("?q=手表保养")
+    assert "watch-care" in keys("?category=手表")
+    assert "return-policy" in keys("?category=手表")
+    assert "watch-care" not in keys("?category=键盘")
+    with client.application.app_context():
+        legacy = retrieve_faq("手表保养怎么做", [], "")
+        scoped = retrieve_faq("手表保养怎么做", [], "手表")
+    assert any(item["article_key"] == "watch-care" for item in legacy)
+    assert any(item["article_key"] == "watch-care" for item in scoped)

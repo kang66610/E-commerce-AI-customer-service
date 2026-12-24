@@ -25,16 +25,22 @@ def extract_text(filename, data):
         raise ValueError("单个文档不能超过 10 MB。")
     if suffix in {".txt", ".md"}:
         text = _decode(data)
-    elif suffix == ".pdf":
-        from pypdf import PdfReader
-
-        reader = PdfReader(BytesIO(data))
-        text = "\n".join((page.extract_text() or "") for page in reader.pages)
     else:
-        from docx import Document
+        try:
+            if suffix == ".pdf":
+                from pypdf import PdfReader
 
-        document = Document(BytesIO(data))
-        text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+                reader = PdfReader(BytesIO(data))
+                text = "\n".join((page.extract_text() or "") for page in reader.pages)
+            else:
+                from docx import Document
+
+                document = Document(BytesIO(data))
+                text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+        except ValueError:
+            raise
+        except Exception as error:  # broken, truncated, encrypted or non-container files
+            raise ValueError("文档无法解析，请确认文件完整、未损坏且未加密。") from error
     text = "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").split("\n")).strip()
     if len(text) < 10:
         raise ValueError("文档内容为空或无法提取文字。")

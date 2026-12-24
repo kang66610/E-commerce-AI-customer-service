@@ -2,7 +2,9 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 import logging
 from time import monotonic
-from typing import Callable, TypedDict
+from typing import Annotated, Callable, TypedDict
+from operator import add
+from langgraph.types import Send
 from uuid import UUID
 
 from flask import Flask
@@ -16,8 +18,11 @@ from ..catalog import available_categories
 from ..db import get_db
 from ..knowledge import retrieve_faq
 from ..rag import retrieve_knowledge
+from ..privacy import redact
+from ..tracing import measured, span
+from .supervisor import authorize, expert, prioritize, supervisor, verify
 from ..models import Conversation, ImageAttachment, Order, OrderItem, ReturnCase, Ticket
-from ..orders import owned_order_id, owned_order_items, owned_order_number
+from ..orders import cancellation_message, owned_order_id, owned_order_items, owned_order_number
 from ..returns import return_label
 from ..tickets.service import KIND_NAMES, STATUS_NAMES, conversation_tickets, ticket_block
 from ..tools import ToolError, read_tool
@@ -27,7 +32,6 @@ from .planning import CONFIRMATIONS, MAX_CANDIDATES, planner, run_plan
 
 
 LOGGER = logging.getLogger(__name__)
-TOOL_NODES = ("smalltalk", "action", "order", "exchange", "ticket", "handoff", "image", "product", "faq", "planning")
 ORDER_LABELS = {"processing": "待发货", "shipped": "已发货", "delivered": "已送达", "cancelled": "已取消"}
 SHIPMENT_LABELS = {"pending": "待揽收", "in_transit": "运输中", "delivered": "已送达", "exception": "物流异常"}
 DEFERRED_LABELS = {"smalltalk": "问候", "action": "订单操作", "order": "订单相关问题", "exchange": "换货申请",
@@ -60,6 +64,14 @@ class ChatState(TypedDict, total=False):
     context: dict
     route: dict
     remaining: list[str]
+    priority: list[str]
+    cycle: int
+    started: float
+    batch: list[str]
+    shared: dict
+    reports: Annotated[list[dict], add]
+    accepted: dict
+    retried: list[str]
     deferred: list[str]
     results: list[dict]
     answer: str
@@ -78,6 +90,7 @@ def result(status, text="", blocks=None, evidence=None, pending=None, context_pa
 
 
 def run_tool(state, customer_id, name, **payload):
+    authorize(name)
     turn_id = UUID(state["turn_id"]) if state.get("turn_id") else None
     return read_tool(name, customer_id, payload, turn_id=turn_id)
 
@@ -95,11 +108,32 @@ def order_agent(state, customer_id):
         pending = {"kind": "order_lookup", "missing_fields": ["order_no"],
                    "tracking": route["tracking"] and not orders, "return_check": check, "payment": payment and not orders,
                    "return_request": request_return, "return_summary": route["return_summary"]}
+    reads = []
+    if route.get("lookup_category"):
+        reads.append("query_order")
+    if route["tracking"]:
+        reads.append("query_logistics")
+    if check and len(orders) == 1:
+        reads.append("check_return_eligibility")
+    if payment:
+        reads.append("query_payment")
+    if orders:
+        reads = prioritize(state["text"], reads, str)
     for number in orders:
-        tracking = run_tool(state, customer_id, "query_logistics", order_no=number) if route["tracking"] else None
         sku = route.get("return_item_sku")
-        eligibility = run_tool(state, customer_id, "check_return_eligibility", order_no=number, sku=sku) if check and len(orders) == 1 else None
-        receipt = run_tool(state, customer_id, "query_payment", order_no=number) if payment else None
+        facts = {}
+        for tool in reads:
+            params = {"sku": sku} if tool == "check_return_eligibility" else {}
+            facts[tool] = run_tool(state, customer_id, tool, order_no=number, **params)
+        tracking = facts.get("query_logistics")
+        eligibility = facts.get("check_return_eligibility")
+        receipt = facts.get("query_payment")
+        if route.get("lookup_category"):
+            if facts.get("query_order"):
+                verified.append(number)
+            else:
+                texts.append(f"没有查到订单 {number}，请核对订单号及下单账户。")
+            continue
         if tracking is None and eligibility is None and receipt is None and (route["tracking"] or payment or (check and len(orders) == 1)):
             texts.append(f"没有查到订单 {number}，请核对订单号及下单账户。")
             continue
@@ -155,7 +189,14 @@ def order_agent(state, customer_id):
         active_id = owned_order_id(customer_id, verified[0]) if len(orders) == len(verified) == 1 else None
         context_patch["active_order_id"] = str(active_id) if active_id else None
     status = "OK" if verified else ("NOT_FOUND" if orders and texts else "EMPTY")
-    return result(status, "\n".join(texts), blocks, citations, pending, context_patch, proposal)
+    answer = result(status, "\n".join(texts), blocks, citations, pending, context_patch, proposal)
+    if route.get("same_category") and context_patch.get("active_order_id"):
+        with span("delegate.order.category"):
+            items = owned_order_items(customer_id, UUID(context_patch["active_order_id"]))
+            categories = {item.category_snapshot for item in items}
+            if len(categories) == 1 and None not in categories:
+                answer["category_hint"] = categories.pop()
+    return answer
 
 
 def smalltalk_agent(state, _customer_id):
@@ -180,7 +221,7 @@ def action_agent(state, customer_id):
             return result("OK", f"正在取消订单 {number}。", action_proposal={
                 "tool": "cancel_order", "params": {"order_no": number}})
         return result("OK", f"订单 {number} 当前{label}，确认取消后不可恢复。请回复「{ACTION_CONFIRMATIONS[kind]}」。",
-                      pending={"kind": "action_confirm", "action": kind, "params": {"order_no": number},
+                      pending={"kind": "action_confirm", "action": kind, "revision": order["revision"], "params": {"order_no": number},
                                "expected": ACTION_CONFIRMATIONS[kind], "order_no": number})
     if kind == "modify_shipping_address":
         if order["status"] != "processing":
@@ -194,11 +235,11 @@ def action_agent(state, customer_id):
                 "tool": "modify_shipping_address", "params": {"order_no": number, "address": address}})
         return result("OK", f"确认将订单 {number} 的收货地址改为「{address}」？"
                             f"请回复「{ACTION_CONFIRMATIONS[kind]}」。",
-                      pending={"kind": "action_confirm", "action": kind,
+                      pending={"kind": "action_confirm", "action": kind, "revision": order["revision"],
                                "params": {"order_no": number, "address": address},
                                "expected": ACTION_CONFIRMATIONS[kind], "order_no": number})
     if order["status"] == "cancelled":
-        return result("NOT_ELIGIBLE", f"{number} 已取消，无需发起退款。")
+        return result("NOT_ELIGIBLE", f"{number} " + cancellation_message(order.get("cancel_refund_status")))
     items = order.get("items") or []
     sku = (request.get("item_sku") or "").upper() or None
     if not sku and len(items) == 1:
@@ -220,7 +261,7 @@ def action_agent(state, customer_id):
             "tool": "request_refund", "params": {"order_no": number, "item_sku": sku, "reason": reason}})
     return result("OK", f"确认对 {number} 的 {name}（{sku}）发起退款申请？"
                         f"请回复「{ACTION_CONFIRMATIONS[kind]}」。",
-                  pending={"kind": "action_confirm", "action": kind,
+                  pending={"kind": "action_confirm", "action": kind, "revision": order["revision"],
                            "params": {"order_no": number, "item_sku": sku, "reason": reason},
                            "expected": ACTION_CONFIRMATIONS[kind], "order_no": number})
 
@@ -231,7 +272,12 @@ def handoff_agent(state, customer_id):
     route = state["route"]
     order_numbers = route["orders"]
     number = order_numbers[0] if len(order_numbers) == 1 else None
-    tracking = run_tool(state, customer_id, "query_logistics", order_no=number) if number else None
+    known = next((row for row in state.get("shared", {}).get("tracking", []) if row["order_no"] == number), None)
+    if known:
+        with span("delegate.order.handoff"):
+            tracking = {"shipment": known}
+    else:
+        tracking = run_tool(state, customer_id, "query_logistics", order_no=number) if number else None
     kind = "logistics" if route["tracking"] else "general"
     shipment = tracking["shipment"] if tracking else None
     handoff = {"tracking_status": SHIPMENT_LABELS[shipment["status"]], "tracking_updated_at": shipment["last_event_at"]} if shipment else {}
@@ -341,9 +387,18 @@ def product_agent(state, customer_id):
     from ..preferences import active_preferences
 
     route = state["route"]
+    if visual := state.get("shared", {}).get("visual"):
+        return visual_candidates(state, customer_id, **visual)
     filters = route["product_filters"]
+    if route.get("same_category"):
+        category = state.get("shared", {}).get("category")
+        if not category:
+            return result("EMPTY", "还不能确定要对比的商品，请告诉我具体品类。",
+                          pending={"kind": "product_search", "missing_fields": ["product_category"],
+                                   "max_price_cents": filters["max_price_cents"]})
+        filters = {**filters, "category": category}
     budget = filters["max_price_cents"]
-    if route["need_category"]:
+    if route["need_category"] and not filters["category"]:
         return result("EMPTY", pending={"kind": "product_search", "missing_fields": ["product_category"],
                                         "max_price_cents": budget})
     category = filters["category"]
@@ -374,6 +429,8 @@ def product_agent(state, customer_id):
     if not rows:
         return {**result("EMPTY", introduction + "目前没有找到符合这些条件的在售商品。可以告诉我愿意放宽的价格或规格。",
                          context_patch={"product_filters": context}), "personalization_used": bool(applied)}
+    if not preferred and not contains(message, ("最便宜", "最低价", "从低到高")):
+        rows = prioritize(message, rows, lambda row: {k: row[k] for k in ("name", "category", "price_cents")})
     context["reference_price_cents"] = rows[0]["price_cents"]
     blocks = [{"type": "product", "currency": "CNY", **row} for row in rows]
     label = "找到以下符合条件的在售商品。" if category or term or budget is not None else "当前可查看以下在售商品。"
@@ -397,6 +454,7 @@ def image_evidence(state, actor):
     if content is None:
         return result("NOT_FOUND", "这张图片无法读取，请重新上传。")
     try:
+        authorize("classify_image")
         observed = classify_image(content, categories, actor.application.config)
     except VisionUnavailable:
         observed = None
@@ -412,10 +470,14 @@ def image_evidence(state, actor):
     budget = route["max_price_cents"]
     feature = observed.feature if observed and identified == category else None
     brand = observed.brand if observed and identified == category else None
-    with actor.application.app_context():
-        preferred = run_tool(state, actor.customer_id, "search_products", category=category, term=feature,
-                             max_price_cents=budget, brand=brand, limit=3) if brand or feature else []
-        candidates = run_tool(state, actor.customer_id, "search_products", category=category, max_price_cents=budget, limit=3)
+    return {**result("OK"), "delegate": dict(category=category, identified=identified, brand=brand,
+                                             feature=feature, budget=budget)}
+
+
+def visual_candidates(state, customer_id, category, identified, brand, feature, budget):
+    preferred = run_tool(state, customer_id, "search_products", category=category, term=feature,
+                         max_price_cents=budget, brand=brand, limit=3) if brand or feature else []
+    candidates = run_tool(state, customer_id, "search_products", category=category, max_price_cents=budget, limit=3)
     rows = list({row["sku"]: row for row in preferred + candidates}.values())[:3]
     if not rows:
         return result("EMPTY", f"暂未找到符合条件的在售{category}。可以补充型号或调整预算。")
@@ -426,6 +488,7 @@ def image_evidence(state, actor):
                                                     "reference_price_cents": rows[0]["price_cents"]}})
 
 
+@measured("image")
 def image_agent(state, runtime: Runtime[ActorContext]):
     started = monotonic()
     try:
@@ -451,18 +514,23 @@ def faq_agent(state, customer_id):
         if not topics:
             return result("EMPTY")
     turn_id = UUID(state["turn_id"]) if state.get("turn_id") else None
+    authorize("retrieve_knowledge")
     try:
         found, meta = retrieve_knowledge(content, topics, category, state.get("recent_messages"), turn_id)
     except Exception as error:  # noqa: BLE001 - retrieval must not break the turn
         LOGGER.warning("RAG retrieval unavailable (%s); falling back to lexical", type(error).__name__)
-        found, meta = retrieve_faq(content, topics, category), {"mode": "lexical", "hit": bool(found),
-                                                                "timings": {}, "filters": {"topics": topics, "category": category}}
+        if isinstance(error, SQLAlchemyError):
+            get_db().rollback()
+        found = retrieve_faq(content, topics, category)
+        meta = {"mode": "lexical", "hit": bool(found), "decision": "answered" if found else "no_evidence",
+                "timings": {}, "filters": {"topics": topics, "category": category}}
     trace = {"retrieval": {"mode": meta.get("mode"), "hit": meta.get("hit"),
                            "decision": meta.get("decision"), "rewritten_query": meta.get("rewritten_query"),
                            "timings": meta.get("timings"), "filters": meta.get("filters")}}
     if not found:
         return result("NO_EVIDENCE", "暂未找到相关的店铺政策，可以换个说法，或回复「转人工」由客服确认。" if topics
                       else "可以问我商品、订单物流或店铺政策，例如「推荐一款手表」。", trace_patch=trace)
+    found = prioritize(content, found, lambda row: row["title"])
     excerpts = [row["body"] if len(row["body"]) <= 900 else row["body"][:900] + "…" for row in found]
     texts = [f"{row['title']}（v{row['version_no']}）\n{excerpt}" for row, excerpt in zip(found, excerpts)]
     citations = [{key: value for key, value in row.items()
@@ -473,6 +541,7 @@ def faq_agent(state, customer_id):
 
 
 def tool_node(agent, unavailable):
+    @measured(agent.__name__.removesuffix("_agent"))
     def run(state: ChatState, runtime: Runtime[ActorContext]):
         started = monotonic()
         try:
@@ -481,6 +550,7 @@ def tool_node(agent, unavailable):
         except (SQLAlchemyError, ToolError) as error:
             LOGGER.warning("Text support read failed in %s (%s)", agent.__name__, type(error).__name__)
             evidence = result("UNAVAILABLE", unavailable)
+            evidence["rejected"] = isinstance(error, ToolError) and error.status == "rejected"
         name = agent.__name__.removesuffix("_agent")
         trace = dict(state.get("trace") or {})
         trace.update(evidence.get("trace_patch") or {})
@@ -492,6 +562,7 @@ def tool_node(agent, unavailable):
     return run
 
 
+@measured("planning")
 def planning_node(state: ChatState, runtime: Runtime[ActorContext]):
     from .planning import Goal
 
@@ -633,7 +704,7 @@ def reply(state: ChatState, compose=None):
     answer = "\n\n".join(sections)
     if compose and sections and not citations and not proposal and not state.get("planning_goal"):
         try:
-            lead = compose({"message": ORDER.sub("[订单号]", state["text"][:300]),
+            lead = compose({"message": redact(state["text"])[:300],
                             "intents": state["route"].get("intents", []),
                             "statuses": [item["status"] for item in state["results"]],
                             "pending": pending["kind"] if pending else None})
@@ -657,7 +728,11 @@ def reply(state: ChatState, compose=None):
         "category": (context.get("product_filters") or {}).get("category") or old_summary.get("category"),
         "recent_intents": list(dict.fromkeys([*state["route"].get("intents", []), *old_summary.get("recent_intents", [])]))[:6],
     }
-    return {"answer": answer, "payload": {"blocks": blocks, "citations": citations, "trace": trace},
+    payload = {"blocks": blocks, "citations": citations, "trace": trace}
+    if pending and pending["kind"] == "action_confirm":
+        payload["confirmation"] = {key: context["pending"][key] for key in
+                                   ("prompt_turn_id", "action", "order_no", "expected", "expires_at")}
+    return {"answer": answer, "payload": payload,
             "context": context, "ticket_proposal": proposal, "action_proposal": action,
             "personalization_used": any(item.get("personalization_used") for item in state["results"])}
 
@@ -687,7 +762,7 @@ def reply_with_action_outcome(content, payload, action, value=None, rejection=No
         return (f"{content}\n\n{update}" if content else update), {**payload, "trace": trace}
     if tool == "cancel_order":
         block = {"type": "action", "action": tool, "order_no": value.order_no, "status": "cancelled"}
-        update = f"订单 {value.order_no} 已取消。"
+        update = f"订单 {value.order_no} 已取消。" + ("实付金额待退款，请在我的订单查看进度。" if value.refund_pending else "")
     elif tool == "modify_shipping_address":
         block = {"type": "action", "action": tool, "order_no": value.order_no, "status": "updated",
                  "address": value.address}
@@ -701,7 +776,8 @@ def reply_with_action_outcome(content, payload, action, value=None, rejection=No
         **payload, "trace": trace, "blocks": [*payload.get("blocks", []), block]}
 
 
-def build_graph(checkpointer, classify=None, compose=None):
+def build_graph(checkpointer, classify=None, compose=None, advisor=None):
+    @measured("router")
     def route(state: ChatState, runtime: Runtime[ActorContext]):
         routing_context = dict(state.get("context", {}))
         try:
@@ -715,7 +791,7 @@ def build_graph(checkpointer, classify=None, compose=None):
             trace = {"intents": ["dynamic_plan"], "router": "rules", "router_ms": 0,
                      "planning": {"mode": "dynamic", "model_cost_cents": 0}, "nodes": []}
             return {"route": {"intents": ["dynamic_plan"]}, "planning_goal": asdict(goal) if not isinstance(goal, dict) else goal,
-                    "remaining": ["planning"], "deferred": [], "results": [], "trace": trace}
+                    "remaining": ["planning"], "priority": ["planning"], "deferred": [], "results": [], "trace": trace}
         active_id = routing_context.get("active_order_id")
         if active_id:
             try:
@@ -727,12 +803,17 @@ def build_graph(checkpointer, classify=None, compose=None):
                 if number:
                     routing_context["active_order_no"] = number
         plan = resolve_route(state["text"], routing_context, categories, classify)
+        plan["same_category"] = bool(plan["product"] and len(plan["orders"]) == 1 and not plan["category"]
+                                     and not state.get("attachment_id") and not plan["product_filters"]["terms"]
+                                     and contains(state["text"], ("同类", "同品类", "同类型", "同款")))
         selected = []
         if plan.get("smalltalk"):
             selected.append("smalltalk")
         if plan.get("action"):
             selected.append("action")
-        if plan["tracking"] or plan["return_check"] or plan["payment"]:
+        if plan["same_category"] and not (plan["tracking"] or plan["return_check"] or plan["payment"]):
+            plan["lookup_category"] = True
+        if plan["tracking"] or plan["return_check"] or plan["payment"] or plan["same_category"]:
             selected.append("order")
         if plan["exchange"]:
             selected.append("exchange")
@@ -750,30 +831,65 @@ def build_graph(checkpointer, classify=None, compose=None):
             selected.append("faq")
         trace = {"intents": plan["intents"], "router": plan.get("router", "rules"),
                  "router_ms": plan.get("router_ms", 0), "nodes": [], "deferred": selected[3:]}
-        return {"route": plan, "remaining": selected[:3], "deferred": selected[3:], "results": [], "trace": trace}
+        priority = selected[:3]
+        if "image" in priority:
+            priority = [*priority, "product"]
+        scheduled = selected[:3]
+        if plan["same_category"] and "product" in scheduled:
+            scheduled = [n for n in scheduled if n != "product"] + ["product"]
+        return {"route": plan, "priority": priority, "remaining": scheduled, "deferred": selected[3:], "results": [], "trace": trace}
 
-    def next_step(state: ChatState):
-        return state["remaining"][0] if state["remaining"] else "reply"
+    def dispatch(state: ChatState):
+        return [Send(name, state) for name in state["batch"]]
 
+    def specialist(name, handler):
+        def perform(state: ChatState, runtime: Runtime[ActorContext]):
+            local = {**state, "remaining": [name], "results": [], "trace": {**state["trace"], "nodes": []}}
+            if name == "handoff":
+                local["results"] = list(state["results"])
+            with expert(name, advisor), span("agent." + name) as event:
+                event.update(cycle=state["cycle"], retry=name in state.get("retried", []))
+                delta = handler(local, runtime)
+                node = delta["trace"]["nodes"][-1]
+                event["status"] = node["status"]
+                items = delta["results"][len(local["results"]):]
+                patch = {k: delta["trace"][k] for k in ("planning", "retrieval")
+                         if delta["trace"].get(k) != state["trace"].get(k)}
+                return {"reports": [{"name": name, "cycle": state["cycle"], "items": items,
+                                     "node": node, "patch": patch, "rejected": any(x.get("rejected") for x in items)}]}
+        return perform
+
+    def verifier_node(state: ChatState):
+        return verify(state, result)
+
+    @measured("reply")
     def reply_node(state: ChatState):
         return reply(state, compose)
 
     workflow = StateGraph(ChatState, context_schema=ActorContext)
     workflow.add_node("router", route)
-    workflow.add_node("smalltalk", tool_node(smalltalk_agent, "你好，我是千姬客服，请直接说想处理的问题。"))
-    workflow.add_node("action", tool_node(action_agent, "订单操作暂时无法完成，请稍后再试。"))
-    workflow.add_node("order", tool_node(order_agent, "物流或订单信息暂时无法查询，请稍后再试。"))
-    workflow.add_node("exchange", tool_node(exchange_agent, "换货商品暂时无法核实，请稍后再试。"))
-    workflow.add_node("ticket", tool_node(ticket_agent, "工单信息暂时无法查询，请稍后再试。"))
-    workflow.add_node("handoff", tool_node(handoff_agent, "人工工单暂时无法提交，请稍后再试。"))
-    workflow.add_node("image", image_agent)
-    workflow.add_node("product", tool_node(product_agent, "商品信息暂时无法查询，请稍后再试。"))
-    workflow.add_node("faq", tool_node(faq_agent, "店铺政策暂时无法查询，请稍后再试。"))
-    workflow.add_node("planning", planning_node)
+    workflow.add_node("supervisor", supervisor)
+    workflow.add_node("verifier", verifier_node)
+    handlers = {
+        "smalltalk": tool_node(smalltalk_agent, "你好，我是千姬客服，请直接说想处理的问题。"),
+        "action": tool_node(action_agent, "订单操作暂时无法完成，请稍后再试。"),
+        "order": tool_node(order_agent, "物流或订单信息暂时无法查询，请稍后再试。"),
+        "exchange": tool_node(exchange_agent, "换货商品暂时无法核实，请稍后再试。"),
+        "ticket": tool_node(ticket_agent, "工单信息暂时无法查询，请稍后再试。"),
+        "handoff": tool_node(handoff_agent, "人工工单暂时无法提交，请稍后再试。"),
+        "image": image_agent,
+        "product": tool_node(product_agent, "商品信息暂时无法查询，请稍后再试。"),
+        "faq": tool_node(faq_agent, "店铺政策暂时无法查询，请稍后再试。"),
+        "planning": planning_node,
+    }
+    for name, handler in handlers.items():
+        workflow.add_node(name, specialist(name, handler))
+        workflow.add_edge(name, "verifier")
     workflow.add_node("reply", reply_node)
     workflow.add_edge(START, "router")
-    next_nodes = {name: name for name in (*TOOL_NODES, "reply")}
-    for source in ("router", *TOOL_NODES):
-        workflow.add_conditional_edges(source, next_step, next_nodes)
+    workflow.add_edge("router", "supervisor")
+    workflow.add_conditional_edges("supervisor", dispatch, list(handlers))
+    workflow.add_conditional_edges("verifier", lambda s: "supervisor" if s["remaining"] else "reply",
+                                   ["supervisor", "reply"])
     workflow.add_edge("reply", END)
     return workflow.compile(checkpointer=checkpointer)

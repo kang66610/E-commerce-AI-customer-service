@@ -24,6 +24,7 @@ test('reuses a return ticket, allows one concurrent claim and delivers the resul
   await ask('单号是 ORD003')
   const itemPrompt = chat.getByText(/请确认要退哪件商品/)
   await expect(itemPrompt).toBeVisible()
+  await expect(itemPrompt).toContainText(/）。/)
   const sku = (await itemPrompt.textContent())!.match(/QJ-[A-Z0-9-]+/)![0]
   await ask(sku)
   await expect(chat.getByText(/退货申请已提交/)).toBeVisible()
@@ -236,3 +237,53 @@ test(exchange ? 'exchange follows a separate logistics lookup and the replacemen
   } finally { await ops.close() }
 })
 }
+
+test('a refund ticket opened from an action card refreshes after staff review', async ({ page, browser }) => {
+  test.setTimeout(60_000)
+  const ops = await browser.newContext()
+  try {
+    const admin = await ops.newPage()
+    await login(admin, 'admin')
+    async function post(path: string, data: object, method = 'POST') {
+      const csrf = await admin.request.get('/api/v1/auth/csrf')
+      const response = await admin.request.fetch(`/api/v1${path}`, {
+        data, method, headers: { 'X-CSRF-Token': (await csrf.json()).csrf_token },
+      })
+      expect(response.ok()).toBeTruthy()
+      return response.json()
+    }
+    const buyers = await (await admin.request.get('/api/v1/admin/customers')).json()
+    const catalog = await (await admin.request.get('/api/v1/admin/products?status=active')).json()
+    const buyer = buyers.items.find((entry: { login_name: string }) => entry.login_name === 'customer2')
+    const purchase = await post('/admin/orders', { customer_id: buyer.id, items: [{ product_id: catalog.items[0].id, quantity: 1 }] })
+    await post(`/admin/orders/${purchase.id}/shipment`, {
+      carrier: '商家快递', tracking_no: `RFUND${Date.now()}`, status: 'delivered', delivered_at: new Date().toISOString(),
+    }, 'PUT')
+
+    await login(page, 'customer2')
+    await page.getByRole('link', { name: '在线客服' }).first().click()
+    const chat = page.getByRole('log', { name: '对话消息' })
+    async function ask(text: string) {
+      await page.getByLabel('客服消息').fill(text)
+      await page.getByRole('button', { name: '发送', exact: true }).click()
+    }
+    await ask('我要退款')
+    await ask(purchase.order_no)
+    await expect(chat.getByText(/发起退款申请/)).toBeVisible()
+    await chat.getByRole('button', { name: '确认退款', exact: true }).click()
+    await expect(chat.getByText(/退款申请已提交/)).toBeVisible()
+    const card = chat.getByRole('button', { name: /^查看工单 TK/ })
+    await expect(card).toHaveCount(1)
+    const number = (await card.getAttribute('aria-label'))!.replace('查看工单 ', '')
+    await card.click()
+    const customerCase = page.getByRole('region', { name: '顾客工单详情' })
+    await expect(customerCase.getByText('待审核', { exact: true })).toBeVisible()
+
+    const detail = await (await admin.request.get(`/api/v1/staff/tickets/${number}`)).json()
+    await post(`/staff/tickets/${number}/return-actions`, {
+      action: 'approve_return', request_id: crypto.randomUUID(), expected_version: detail.return_case.version,
+    })
+    await expect(customerCase.getByText('已批准，等待寄回', { exact: true })).toBeVisible({ timeout: 20_000 })
+    await expect(customerCase.getByLabel('寄回运单号')).toBeVisible()
+  } finally { await ops.close() }
+})
