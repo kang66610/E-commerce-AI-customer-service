@@ -84,7 +84,7 @@ onMounted(load)
 
   <div class="service-columns">
     <section class="panel" aria-label="最近订单">
-      <div class="panel-heading"><h2>最近订单</h2><RouterLink class="button-text" to="/customer">全部订单 →</RouterLink></div>
+      <div class="panel-heading"><h2>最近订单</h2><RouterLink class="button-text link-button" to="/customer">全部订单 →</RouterLink></div>
       <p v-if="!user" class="panel-body muted">登录后查看订单和物流进度。<RouterLink class="button-text" to="/login">去登录</RouterLink></p>
       <LoadingShape v-else-if="loading" kind="rows" label="正在加载订单…" />
       <p v-else-if="!orders.length" class="panel-body muted">还没有订单。</p>
@@ -114,7 +114,7 @@ onMounted(load)
   </div>
 
   <section v-if="user" class="panel service-conversations" aria-label="最近会话">
-    <div class="panel-heading"><h2>最近会话</h2><RouterLink class="button-text" to="/customer/chat">新对话 →</RouterLink></div>
+    <div class="panel-heading"><h2>最近会话</h2><RouterLink class="button-text link-button" to="/customer/chat">新对话 →</RouterLink></div>
     <LoadingShape v-if="loading" label="正在加载最近会话…" />
     <div v-else-if="!conversations.length" class="panel-body muted">还没有会话，发起第一条咨询吧。</div>
     <div v-else class="service-conversation-list">

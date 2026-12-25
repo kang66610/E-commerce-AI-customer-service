@@ -878,7 +878,7 @@ onUnmounted(() => {
                   <strong class="numeric">{{ money(block.price_cents) }}</strong>
                 </RouterLink>
                 <div class="actions">
-                  <RouterLink class="button-text" :to="{ name: 'store-product', params: { sku: block.sku } }">查看商品</RouterLink>
+                  <RouterLink class="button-text link-button" :to="{ name: 'store-product', params: { sku: block.sku } }">查看商品</RouterLink>
                   <button class="button-secondary" :disabled="locked || working" @click="consult(block)">咨询这款</button>
                   <button class="button-text" :aria-pressed="chosen(block)" :disabled="!chosen(block) && compared.length >= 3" @click="toggleCompare(block)">{{ chosen(block) ? '取消对比' : '加入对比' }}</button>
                   <button class="button-text" :disabled="locked || working || !!draft" @click="context = null; insertText('推荐' + Math.max(0, Math.ceil(block.price_cents / 100) - 1) + '元以内的' + block.category)">便宜一点</button>

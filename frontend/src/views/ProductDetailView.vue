@@ -36,7 +36,7 @@ watch(() => route.params.sku, async (sku, _previous, onCleanup) => {
 
 <template>
   <LoadingShape v-if="loading" kind="detail" label="正在加载商品…" />
-  <p v-else-if="error" class="error" role="alert">{{ error }} <RouterLink class="button-text" to="/products">返回商品目录</RouterLink></p>
+  <p v-else-if="error" class="error" role="alert">{{ error }} <RouterLink class="button-text link-button" to="/products">返回商品目录</RouterLink></p>
   <template v-else-if="product">
     <nav class="store-breadcrumb" aria-label="面包屑">
       <RouterLink to="/">首页</RouterLink><span aria-hidden="true">/</span>
@@ -71,7 +71,7 @@ watch(() => route.params.sku, async (sku, _previous, onCleanup) => {
         <p class="product-service">正品保障 · 7 天无忧退货 · 在线客服随时响应</p>
         <div class="actions">
           <RouterLink class="link-button" :to="{ path: '/customer/chat', query: { sku: product.sku } }">咨询客服</RouterLink>
-          <RouterLink class="button-secondary" to="/customer/help">查看售后政策</RouterLink>
+          <RouterLink class="button-secondary link-button" to="/customer/help">查看售后政策</RouterLink>
         </div>
         <div class="product-service-card">
           <div><strong>正品保障</strong><span>品牌直供，支持验货</span></div>
