@@ -41,6 +41,7 @@ def create_app(config=None):
         SECRET_KEY=os.environ.get("SECRET_KEY"),
         DEMO_PASSWORD=os.environ.get("DEMO_PASSWORD"),
         CHAT_MODEL=os.environ.get("CHAT_MODEL"),
+        CHAT_MODEL_COMPOSE=os.environ.get("CHAT_MODEL_COMPOSE") == "1",
         CHAT_MODEL_CACHED_CNY_PER_M=os.environ.get("CHAT_MODEL_CACHED_CNY_PER_M"),
         CHAT_MODEL_INPUT_CNY_PER_M=os.environ.get("CHAT_MODEL_INPUT_CNY_PER_M"),
         CHAT_MODEL_OUTPUT_CNY_PER_M=os.environ.get("CHAT_MODEL_OUTPUT_CNY_PER_M"),

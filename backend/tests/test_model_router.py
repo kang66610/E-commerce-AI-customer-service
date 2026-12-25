@@ -3,8 +3,50 @@ from types import SimpleNamespace
 import langchain_openai
 import pytest
 
-from app.conversation_graph.router import model_router
+from app.conversation_graph.router import ModelRoute, classify_with_recovery, model_router, resolve_route
 from app.vision import Observation, remote_observation
+
+
+def test_nullable_tool_arguments_are_normalized_without_relaxing_intent_validation():
+    route = ModelRoute(intents=["product"], category="null", policy_topic=" null ", max_price_cents="NULL")
+    assert route.policy_topic is route.category is route.max_price_cents is None
+    for bad in [{"intents": ["new_tool"]}, {"policy_topic": "invented"}, {"max_price_cents": -1}]:
+        with pytest.raises(ValueError):
+            ModelRoute.model_validate({"intents": ["faq"], **bad})
+
+
+@pytest.mark.parametrize("first", [None, {"intents": ["product"], "policy_topic": "invalid"}, TimeoutError()])
+def test_classifier_retries_only_once_and_uses_redacted_input(monkeypatch, first):
+    calls = []
+    def chain(_schema, method):
+        def invoke(messages):
+            calls.append((method, messages))
+            if method == "function_calling":
+                return ModelRoute(intents=["order_tracking"])
+            if isinstance(first, Exception):
+                raise first
+            return first
+        return SimpleNamespace(invoke=invoke)
+    monkeypatch.setattr(langchain_openai, "ChatOpenAI", lambda **kw: SimpleNamespace(with_structured_output=chain))
+    classify = model_router({"CHAT_MODEL": "test", "CHAT_MODEL_API_KEY": "test"})
+    result = resolve_route("查 ORD001 的物流", {}, [], classify)
+    assert result["router"] == "model" and result["order_no"] == "ORD001"
+    assert [c[0] for c in calls] == ["json_mode", "function_calling"]
+    assert calls[0][1][1] == calls[1][1][1] and "ORD001" not in str(calls)
+
+
+def test_classifier_exhaustion_and_non_retryable_errors():
+    from unittest.mock import Mock
+    empty = Mock()
+    empty.invoke.return_value = None
+    route = resolve_route("查 ORD001 的物流", {}, [], lambda *_: classify_with_recovery(empty, empty, [("system", "test")]))
+    assert empty.invoke.call_count == 2 and route["router"] == "fallback"
+    assert route["tracking"] and not route["action"]
+    failure = Mock()
+    failure.invoke.side_effect = PermissionError()
+    with pytest.raises(PermissionError):
+        classify_with_recovery(failure, failure, [("system", "test")])
+    assert failure.invoke.call_count == 1
 
 
 @pytest.mark.parametrize("setting", ["disabled", "enabled", None])

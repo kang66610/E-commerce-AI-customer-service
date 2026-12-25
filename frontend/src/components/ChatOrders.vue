@@ -55,9 +55,9 @@ const caseError = ref(false)
 </template>
 <style scoped>
 .picker,article { display:grid; gap:.5rem; min-width:0 }
-.picker { padding:1rem; max-height: min(44dvh,23rem); overflow:auto; background:#f7fbffef; border-top:1px solid var(--line) }
+.picker { padding:1rem; max-height: min(44dvh,23rem); overflow:auto; background:var(--surface-panel); border-top:1px solid var(--line) }
 article { border-top:1px solid var(--line); padding-top:.5rem }
 .picker button { white-space:normal; height:auto }
-.picker [aria-pressed=true] { color:#11579a; background:#ddecff }
+.picker [aria-pressed=true] { color:var(--brand-deep); background:var(--tint) }
 input { flex:1; min-width:6rem }
 </style>

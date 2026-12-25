@@ -3,6 +3,7 @@ import EmptyResult from '../components/EmptyResult.vue'
 import LoadingShape from '../components/LoadingShape.vue'
 import { computed, nextTick, onUnmounted, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { PhX } from '@phosphor-icons/vue'
 import { api } from '../api'
 import ProductCard from '../components/ProductCard.vue'
 import { vGlassTrack } from '../glass/track'
@@ -36,6 +37,32 @@ const subtitle = computed(() => {
   const parts = [category.value || '全部商品', `共 ${total.value} 件`]
   if (q.value) parts.unshift(`搜索「${q.value}」`)
   return parts.join(' · ')
+})
+const activeFilters = computed(() => {
+  const tags: { key: string; label: string; remove: () => void }[] = []
+  if (q.value) {
+    tags.push({ key: 'q', label: `关键词：${q.value}`, remove: () => pushQuery({ q: undefined }) })
+  }
+  if (category.value) {
+    tags.push({ key: 'category', label: `品类：${category.value}`, remove: () => pushQuery({ category: undefined }) })
+  }
+  const hasMin = Boolean(queryValue('min_price_cents'))
+  const hasMax = Boolean(queryValue('max_price_cents'))
+  if (hasMin || hasMax) {
+    const minText = hasMin ? `¥${Number(queryValue('min_price_cents')) / 100}` : ''
+    const maxText = hasMax ? `¥${Number(queryValue('max_price_cents')) / 100}` : ''
+    const text = hasMin && hasMax ? `${minText}–${maxText}` : hasMin ? `${minText} 以上` : `${maxText} 以内`
+    tags.push({
+      key: 'price',
+      label: `价格：${text}`,
+      remove: () => pushQuery({ min_price_cents: undefined, max_price_cents: undefined }),
+    })
+  }
+  if (sort.value !== 'recommended') {
+    const match = sortOptions.find(option => option.value === sort.value)
+    if (match) tags.push({ key: 'sort', label: `排序：${match.label}`, remove: () => pushQuery({ sort: undefined }) })
+  }
+  return tags
 })
 let generation = 0
 onUnmounted(() => { generation++ })
@@ -122,10 +149,6 @@ function pushQuery(patch: Record<string, string | undefined>) {
   void router.replace({ path: '/products', query })
 }
 
-function submitSearch() {
-  pushQuery({ q: q.value.trim() || undefined })
-}
-
 function chooseCategory(value: string) {
   pushQuery({ category: value || undefined })
 }
@@ -175,10 +198,6 @@ function loadMore() {
   </header>
 
   <section class="panel store-filter-panel">
-    <form class="store-search-row" @submit.prevent="submitSearch">
-      <label class="search"><span class="sr-only">搜索商品</span><input v-model="q" placeholder="搜索商品名称、SKU 或品类" /></label>
-      <button class="button-secondary">搜索</button>
-    </form>
     <div class="store-filter-row">
       <div v-glass-track class="filter-chips glass-track" aria-label="商品品类">
         <button type="button" :class="{ selected: !category }" @click="chooseCategory('')">全部</button>
@@ -188,9 +207,9 @@ function loadMore() {
         </button>
       </div>
       <div class="price-filter">
-        <label><span class="sr-only">最低价</span><input v-model="minPrice" type="number" min="0" placeholder="最低价" /></label>
+        <label><span class="sr-only">最低价</span><input v-model="minPrice" type="number" min="0" placeholder="最低价" @keydown.enter="applyPrice" /></label>
         <span aria-hidden="true">—</span>
-        <label><span class="sr-only">最高价</span><input v-model="maxPrice" type="number" min="0" placeholder="最高价" /></label>
+        <label><span class="sr-only">最高价</span><input v-model="maxPrice" type="number" min="0" placeholder="最高价" @keydown.enter="applyPrice" /></label>
         <button class="button-secondary" type="button" @click="applyPrice">确定</button>
       </div>
       <label class="sort-select"><span class="sr-only">排序</span>
@@ -198,6 +217,14 @@ function loadMore() {
           <option v-for="option in sortOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
         </select>
       </label>
+    </div>
+    <div v-if="activeFilters.length" class="active-filters" aria-label="已选筛选条件">
+      <span class="active-filters-label">已选：</span>
+      <button v-for="tag in activeFilters" :key="tag.key" type="button" class="filter-tag"
+        :aria-label="`移除筛选 ${tag.label}`" @click="tag.remove()">
+        {{ tag.label }}<PhX :size="12" weight="bold" aria-hidden="true" />
+      </button>
+      <button v-if="activeFilters.length > 1" type="button" class="button-text active-filters-clear" @click="resetFilters">清空全部</button>
     </div>
   </section>
 
@@ -213,6 +240,35 @@ function loadMore() {
 </template>
 
 <style scoped>
+.active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem;
+  padding: .65rem 1.1rem;
+  border-top: 1px solid var(--line);
+  background: var(--surface-panel);
+  font-size: .78rem;
+}
+.active-filters-label { color: var(--muted-soft); font-weight: 500; }
+.filter-tag {
+  min-height: 1.75rem;
+  padding: .15rem .55rem .15rem .7rem;
+  gap: .3rem;
+  border-radius: 99rem;
+  border: 1px solid var(--tint-border);
+  background: var(--tint);
+  color: var(--brand-deep);
+  box-shadow: none;
+  font-size: .76rem;
+  font-weight: 550;
+}
+.filter-tag:hover {
+  background: var(--tint-strong);
+  border-color: var(--brand);
+  box-shadow: none;
+}
+.active-filters-clear { min-height: 1.75rem; padding: .15rem .45rem; font-size: .76rem; }
 @media (max-width: 680px) {
   .store-filter-panel .filter-chips {
     flex-wrap: nowrap;
@@ -220,6 +276,7 @@ function loadMore() {
     max-width: 100%;
     min-width: 0;
   }
-  .filter-chips button { flex: none; white-space: nowrap }
+  .filter-chips button { flex: none; white-space: nowrap; }
+  .active-filters { padding-inline: .85rem; }
 }
 </style>

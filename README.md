@@ -53,6 +53,12 @@ npm.cmd run dev
 
 浏览器打开 [本地顾客服务台](http://127.0.0.1:5173/)。未登录也可以浏览商品库。登录入口在 [登录页](http://127.0.0.1:5173/login)，本地验收账号见下方表格。`/api/v1/health` 可确认 API 和数据库连通。worker 首次启动时会建立 LangGraph 检查点，并输出 `Text support worker ready`。发送消息后一直停在「正在查询」时，先检查 worker 进程及其 `DATABASE_URL` 是否与 Flask 一致。
 
+#### Worker 并发
+
+PostgreSQL 下每个常驻 Worker 默认并行处理 4 个独立会话。通过 `CHAT_WORKER_CONCURRENCY` 或 `run-worker --concurrency 4` 调整，范围为 1 到 8。命令行优先，设置为 1 可恢复串行处理。`--once` 每次只领取一轮，SQLite 保持串行。健康检查的 online 统计进程心跳，单进程开启 4 个并发名额时通常显示 1。
+
+同一会话只能有一个排队或执行中的回合。重复提交相同消息编号会复用原回合，另一条消息在当前回合结束前会收到 HTTP 409，浏览器保留草稿。扩容时需要同时考虑模型接口限额、数据库连接和本地检索负载。每个并发名额使用独立的 PostgreSQL 检查点连接。详见[并发实测与复测方法](docs/worker-concurrency.md)。
+
 ### 3. 登录账号
 
 默认密码为 `DemoShop!2026`。也可在第一次执行 `seed-demo` 前通过 `.env` 的 `DEMO_PASSWORD` 设置。演示不同账号时使用不同浏览器或独立浏览器配置文件。
@@ -88,7 +94,7 @@ npm.cmd run dev
 
 在已经运行多日的数据库里演示退货时，如果 `ORD003` 的签收时间已超出政策窗口，可以用管理员为 `customer2` 新建订单，在物流表单将状态设为「已送达」并填写当日签收时间，然后使用新订单号演示。
 
-本地路由是默认模式。需要启用模型辅助识别和回复导语时，在 `.env` 配置 `CHAT_MODEL` 与 `CHAT_MODEL_API_KEY`，如使用兼容接口再设置 `CHAT_MODEL_BASE_URL`，随后重启 worker。路由请求先替换可识别的订单号、电话、邮箱、姓名和地址。回复导语仅发送意图和执行状态。检索改写从历史消息提取限定的主题词，检索日志会脱敏。规则不能覆盖任意格式的个人信息。需要完全禁止外部模型调用时，在 API 和 Worker 设置 `MODEL_OFFLINE=1` 并重启。外部图片识别默认关闭，开启后图片内容可能包含个人信息。商品价格、库存、物流和政策正文由业务数据生成。模型缺失、超时或返回错误时使用本地路由和模板回复。
+本地路由是默认模式。需要启用模型辅助识别时，在 `.env` 配置 `CHAT_MODEL` 与 `CHAT_MODEL_API_KEY`，如使用兼容接口再设置 `CHAT_MODEL_BASE_URL`，随后重启 worker。路由请求先替换可识别的订单号、电话、邮箱、姓名和地址。默认直接显示业务结果。如需额外生成回复导语，设置 `CHAT_MODEL_COMPOSE=1` 后重启 Worker，导语请求仅发送意图和执行状态。检索改写从历史消息提取限定的主题词，检索日志会脱敏。规则不能覆盖任意格式的个人信息。需要完全禁止外部模型调用时，在 API 和 Worker 设置 `MODEL_OFFLINE=1` 并重启。外部图片识别默认关闭，开启后图片内容可能包含个人信息。商品价格、库存、物流和政策正文由业务数据生成。模型缺失、超时或返回错误时使用本地路由和模板回复。
 
 MiMo 可通过 `CHAT_MODEL_THINKING=disabled` 关闭思考模式，设置为 `enabled` 可开启。留空时使用模型默认配置。修改后重启 worker。 [MiMo 思考模式文档](https://mimo.mi.com/docs/en-US/quick-start/usage-guide/other/deep-thinking)
 
@@ -107,6 +113,24 @@ $testTemp = Join-Path (Resolve-Path '.runtime').Path ('pytest-' + [Guid]::NewGui
 `--suite postgres` 和 `--suite browser` 可以分别复测。手动运行 PostgreSQL 专项时只给 `TEST_POSTGRES_URL` 传入专用验收库，浏览器测试需使用另一个新库。两组测试会修改相同的演示订单。
 
 前端类型检查和生产构建在 `frontend/` 执行 `npm.cmd run build`。手动浏览器回归在独立空库执行迁移和 `seed-demo`，仅为此库启动 API 与常驻 Worker。用 `API_PROXY_TARGET` 指向该 API，启动前端后设置 `TEST_BASE_URL` 并运行 `npm.cmd run test:e2e -- --workers=1`。
+
+分类首次请求使用 JSON 模式，超时参数为 4 秒。空响应、格式校验失败、超时或连接错误会触发一次工具调用重试，超时参数为 3 秒。两次失败后使用本地规则。追踪中的 `router.attempt` 记录尝试顺序、格式、耗时及异常类型。参见[多轮对话实测记录](docs/dialogue-latency.md)。
+
+### 真实模型多轮对话回归
+
+在已启动的开发环境中，使用保留初始订单和会员政策的测试账号。确认 Worker 启动日志显示 `Classifier: configured model`，并关闭离线模式。在 `frontend/` 下执行以下命令。测试会产生模型费用并保存客服对话，不提交订单变更。
+
+```powershell
+$env:TEST_LIVE_DIALOGUE = '1'
+$env:TEST_BROWSER_CHANNEL = 'msedge'
+try {
+    npm.cmd run test:e2e -- dialogue.spec.ts --workers=1
+} finally {
+    Remove-Item Env:TEST_LIVE_DIALOGUE
+}
+```
+
+两条用例分别验证多笔订单的查询范围与政策切换、商品列表指代与跨账户隔离。每个会话都检查至少一次模型识别。纯编号补充、明确的序号追问可由规则直接解析。离线测试 `backend/tests/test_dialogue.py` 另行覆盖误分类、过期确认、信息补全和模型上下文边界。
 
 ## 生产运行检查
 

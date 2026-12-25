@@ -40,8 +40,8 @@ function statusLabel(step: PlanningStep, historical: boolean) {
 </template>
 
 <style scoped>
-.task-plan { margin: .55rem 0; padding: .7rem .85rem; border: 1px solid var(--line); border-radius: .85rem; background: #f4faffbb; }
-progress { width:100%; accent-color:#3284ca; height:.5rem }
+.task-plan { margin: .55rem 0; padding: .7rem .85rem; border: 1px solid var(--line); border-radius: .85rem; background: var(--surface-panel); }
+progress { width:100%; accent-color:var(--brand); height:.5rem }
 .task-plan summary { cursor:pointer; font-weight:600; margin: 0 0 .45rem; font-size: .86rem; }
 .task-plan ol { margin: 0; padding-inline-start: 1.15rem; }
 .task-plan li { padding: .32rem 0; font-size: .79rem; }
@@ -49,7 +49,7 @@ progress { width:100%; accent-color:#3284ca; height:.5rem }
 .task-step { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem .85rem; }
 .task-step span { color: var(--muted); font-size: .72rem; white-space: nowrap; }
 .task-plan p { margin: .22rem 0 0; color: var(--muted); overflow-wrap: anywhere; }
-[data-step-status="waiting"] .task-step span { color: #815821; font-weight: 650; }
-[data-step-status="completed"] .task-step span { color: #246753; }
-[data-step-status="running"] .task-step span { color: #18578d; }
+[data-step-status="waiting"] .task-step span { color: var(--warning); font-weight: 650; }
+[data-step-status="completed"] .task-step span { color: var(--success); }
+[data-step-status="running"] .task-step span { color: var(--info); }
 </style>

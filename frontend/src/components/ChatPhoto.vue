@@ -19,8 +19,8 @@ const opened = ref(false)
 </template>
 <style scoped>
 button.photo-trigger { display:block; background:none; padding:0; border:0; box-shadow:none; cursor:zoom-in; max-width:100%; width:fit-content; height:auto; min-height:0 }
-dialog { margin:auto; border:1px solid #fff9; border-radius:1.3rem; background:#f5fafff5; padding:1rem; width:min(52rem,95vw) }
-dialog::backdrop { background:#0c223da6; backdrop-filter:blur(8px) }
+dialog { margin:auto; border:1px solid var(--stroke); border-radius:1.3rem; background:var(--surface-float); padding:1rem; width:min(52rem,95vw) }
+dialog::backdrop { background:var(--backdrop-scrim); backdrop-filter:blur(8px) }
 .actions { justify-content:end; margin-bottom:.8rem }
 .viewport { overflow:auto; max-height:70dvh; border-radius:.8rem }
 .viewport img { display:block; margin:auto; max-width:100%; max-height:70dvh; cursor:zoom-in }

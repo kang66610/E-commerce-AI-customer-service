@@ -41,12 +41,13 @@ def test_exchange_survives_model_timeout_new_chat_and_staff_reassignment(client)
         return messages[-1], client.get(f"{route}/turns/{posted.json['turn_id']}/events").get_data(as_text=True)
 
     first = new_chat()
-    reply, _ = say(first, "耳机到了但右耳没声，我想换货，顺便查另一单")
+    reply, events = say(first, "耳机到了但右耳没声，我想换货，顺便查另一单")
     assert "换货商品" in reply["text"] and "要查物流的订单号" in reply["text"]
+    assert '"router": "fallback"' in events
     reply, events = say(first, "ORD004")
     assert any(block["type"] == "tracking" and block["order_no"] == "ORD004" for block in reply["payload"]["blocks"])
     assert not any(block["type"] == "ticket" for block in reply["payload"]["blocks"])
-    assert '"router": "fallback"' in events
+    assert '"router": "rules"' in events  # An unambiguous slot answer bypasses classification.
 
     orders = client.get("/api/v1/customer/orders").json["items"]
     sku = next(order for order in orders if order["order_no"] == "ORD003")["items"][0]["sku"]

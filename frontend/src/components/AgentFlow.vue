@@ -91,14 +91,14 @@ const detail = computed(()=>rows.value.filter(s=>{
 </template>
 
 <style scoped>
-.flow { scroll-margin-top:90px; margin:12px 0; padding:14px; border:1px solid var(--line); border-radius:18px; background:linear-gradient(130deg,#64c6f416,#8074f310); font-size:.8rem; overflow-wrap:anywhere }
+.flow { scroll-margin-top:90px; margin:12px 0; padding:14px; border:1px solid var(--line); border-radius:18px; background:var(--surface-panel); font-size:.8rem; overflow-wrap:anywhere }
 .wave,.edge { text-align:center; color:var(--muted); margin:7px 0 }
-.wave::before,.edge::before { content:''; display:block; height:12px; width:2px; background:#639fe982; margin:3px auto }
+.wave::before,.edge::before { content:''; display:block; height:12px; width:2px; background:var(--tint-border); margin:3px auto }
 .branches { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(105px,100%),1fr)); gap:7px; margin:9px 0 }
-.track { height:4px; border-radius:5px; background:#7aa9e226; width:90%; justify-self:center; overflow:hidden }
-.track i { display:block; height:100%; min-width:2px; background:linear-gradient(90deg,#57afdf,#567fea); border-radius:inherit }
+.track { height:4px; border-radius:5px; background:var(--tint-soft); width:90%; justify-self:center; overflow:hidden }
+.track i { display:block; height:100%; min-width:2px; background:linear-gradient(90deg,var(--chart-blue),var(--chart-violet)); border-radius:inherit }
 .flow .branch { display:grid; grid-template-columns:minmax(0,1fr); height:auto; min-width:0; gap:4px; padding:9px 4px; font-size:.8rem; border-radius:14px; white-space:normal }
-.flow .branch[aria-pressed=true] { border-color:#5399e6; background:#419bff22; box-shadow:inset 0 1px #ffffff60 }
+.flow .branch[aria-pressed=true] { border-color:var(--focus-ring); background:var(--tint); box-shadow:var(--edge) }
 .focus { border-top:1px solid var(--line); padding:10px 0; margin-top:10px }
 .flow p { margin:5px 0; font-size:.76rem }
 .flow summary { cursor:pointer; color:var(--brand) }

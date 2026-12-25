@@ -16,9 +16,9 @@ const issues = computed(()=>props.nodes.filter(n=>n.status && n.status !== 'OK')
   </details>
 </template>
 <style scoped>
-.task-summary { padding:.6rem .8rem; font-size:.79rem; background:linear-gradient(120deg,#e8f4ffcf,#f6fcff); border:1px solid #d4e7f8; border-radius:1rem; color:#275b87 }
+.task-summary { padding:.6rem .8rem; font-size:.79rem; background:var(--tint-soft); border:1px solid var(--tint-border); border-radius:1rem; color:var(--brand-deep) }
 summary { cursor:pointer; font-weight:600 }
-progress { width:100%; height:.45rem; accent-color:#3084ce }
+progress { width:100%; height:.45rem; accent-color:var(--brand) }
 .split-line { margin-top:.45rem; flex-wrap:wrap }
-small,.issue { color:#94551a }
+small,.issue { color:var(--warning) }
 </style>

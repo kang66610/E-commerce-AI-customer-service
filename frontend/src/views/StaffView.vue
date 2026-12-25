@@ -284,37 +284,37 @@ onUnmounted(() => clearInterval(queueTimer))
 .desk .panel-heading { gap:.45rem; flex-wrap:wrap }
 .desk .panel-heading h2 { font-size:1rem }
 .queue-list { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(16rem,100%),1fr)); padding:.7rem; gap:.55rem }
-.desk .panel button.queue-entry.button-text { display:grid; height:auto; text-align:left; gap:.42rem; padding:.85rem; border-radius:1rem; color:var(--ink); white-space:normal; grid-template-columns:minmax(0,1fr); background:#ffffffaa; border:1px solid #cde1f599 }
-.desk .panel button.queue-entry.button-text[aria-current=true] { background:linear-gradient(120deg,#dcefff,#f0f8ff); border-color:#75afe6; box-shadow:inset 0 1px white,0 5px 12px #5379a619 }
+.desk .panel button.queue-entry.button-text { display:grid; height:auto; text-align:left; gap:.42rem; padding:.85rem; border-radius:1rem; color:var(--ink); white-space:normal; grid-template-columns:minmax(0,1fr); background:var(--surface-strong); border:1px solid var(--line-strong) }
+.desk .panel button.queue-entry.button-text[aria-current=true] { background:var(--tint); border-color:var(--tint-border); box-shadow:var(--edge), var(--shadow-xs) }
 .queue-entry .mono { font-size:.75rem; text-align:left; font-weight:500 }
 .queue-entry > span { width:100% }
-.desk .queue-list .queue-entry:hover { border-color:#89bff0 }
+.desk .queue-list .queue-entry:hover { border-color:var(--tint-border); background:var(--tint-soft) }
 .desk .queue-entry .split-line { justify-content:space-between; flex-direction:row }
 .desk .queue-entry .status { width:auto }
 .desk .queue-entry small { font-weight:500 }
 .desk .table-tools label { min-width:0 }
 .desk .table-tools select { max-width:100% }
 .desk .queue-list button { position:relative }
-.desk .queue-list button:focus-visible { outline:2px solid #3479bc }
-.desk .brief { font-size:.8rem; color:#476687; line-height:1.6 }
-.queue-entry small { font-size:.73rem; color:#50708a }
-.queue-entry .urgent { color:#ab402c }
-.queue-entry .fresh { color:#065db1; font-weight:650 }
+.desk .queue-list button:focus-visible { outline:2px solid var(--focus-ring) }
+.desk .brief { font-size:.8rem; color:var(--muted); line-height:1.6 }
+.queue-entry small { font-size:.73rem; color:var(--muted-soft) }
+.queue-entry .urgent { color:var(--danger) }
+.queue-entry .fresh { color:var(--brand); font-weight:650 }
 .has-editor .queue-list { grid-template-columns:1fr; max-height:60dvh; overflow-y:auto }
 .has-editor .table-tools { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.4rem; padding:.65rem }
 .has-editor .table-tools :is(label,select,input) { width:100%; min-width:0; font-size:.76rem }
 .has-editor .table-tools :is(.search,button) { grid-column:1/-1 }
 .desk .table-footer,.desk .split-line { flex-wrap:wrap }
-.desk .ticket-log { max-height:22rem; overflow-y:auto; background:linear-gradient(140deg,#e9f4ff99,#f9fdff88); grid-template-columns:minmax(0,1fr) }
+.desk .ticket-log { max-height:22rem; overflow-y:auto; background:var(--surface-panel); grid-template-columns:minmax(0,1fr) }
 .ticket-log article { width:fit-content; max-width:94%; border-radius:1rem 1rem 1rem .3rem }
-.ticket-log article[data-role=staff] { justify-self:end; background:#dcefff; border-radius:1rem 1rem .3rem 1rem }
-.ticket-log article[data-role=assistant] { background:#f2f8fc; color:#546c84; font-size:.8rem }
+.ticket-log article[data-role=staff] { justify-self:end; background:var(--tint-strong); border-color:var(--tint-border); border-radius:1rem 1rem .3rem 1rem }
+.ticket-log article[data-role=assistant] { background:var(--surface-muted); color:var(--muted); font-size:.8rem }
 .desk .panel button.button-text.past { display:block; width:100%; text-align:left; height:auto; white-space:normal; margin-top:.4rem }
 .desk .past small { display:block }
 .customer-facts :deep(dl) { grid-template-columns:auto minmax(0,1fr) }
 .customer-facts :deep(.editor-form) { grid-template-columns:minmax(0,1fr) }
 .desk .panel-body { padding:1rem; min-width:0 }
-.desk summary { cursor:pointer; font-size:.84rem; color:#205988 }
+.desk summary { cursor:pointer; font-size:.84rem; color:var(--brand) }
 @media(max-width:1220px){
   .desk.has-editor { grid-template-columns:minmax(0,1.3fr) minmax(16rem,1fr) }
   .has-editor > :first-child { grid-column:1/-1 }

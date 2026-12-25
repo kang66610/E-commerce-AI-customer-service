@@ -147,7 +147,10 @@ def test_remote_rewrite_omits_history_and_identifiers(client, monkeypatch):
     monkeypatch.setattr(langchain_openai, "ChatOpenAI", lambda **kwargs: SimpleNamespace(invoke=invoke))
     client.application.config.update(CHAT_MODEL="dummy", CHAT_MODEL_API_KEY="dummy", RAG_QUERY_REWRITE=True)
     with client.application.app_context():
-        rag.rewrite_query("ORD001 可以退货吗？13800000000", [{"role":"customer","text":"秘密地址112号"}])
+        clear = "ORD001 可以退货吗？13800000000"
+        assert rag.rewrite_query(clear, [{"role":"customer","text":"秘密地址112号"}]) == clear
+        assert not captured
+        rag.rewrite_query("那多久呢？", [{"role":"customer","text":"ORD001 退货，秘密地址112号 13800000000"}])
     assert captured and all(term not in str(captured) for term in ("ORD001", "13800000000", "秘密地址"))
 
 

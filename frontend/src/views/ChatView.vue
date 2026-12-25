@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import LoadingShape from '../components/LoadingShape.vue'
-import { PhImage, PhPaperPlaneTilt, PhHeadset, PhChatCircleDots, PhSparkle } from '@phosphor-icons/vue'
+import { PhImage, PhPaperPlaneTilt, PhHeadset, PhChatCircleDots, PhSparkle, PhPackage, PhTruck, PhTag, PhArrowCounterClockwise, PhCopy, PhCheck, PhQuotes, PhArrowClockwise, PhThumbsUp, PhThumbsDown } from '@phosphor-icons/vue'
 import { vGlassTrack } from '../glass/track'
 import GlassLens from '../components/GlassLens.vue'
 import TaskProgress from '../components/TaskProgress.vue'
@@ -51,6 +51,12 @@ const ticketError = ref('')
 const ticketLoading = ref(false)
 const sendingTicket = ref(false)
 const prompts = ['推荐一款 500 元以内的手表', '帮我查一下物流', '店铺现在有什么优惠？']
+const welcomeCards = [
+  { icon: PhSparkle, title: '挑款推荐', hint: '按预算和用途找商品', prompt: prompts[0], action: 'prompt' as const },
+  { icon: PhTruck, title: '查订单物流', hint: '选择订单看最新轨迹', prompt: prompts[1], action: 'tracking' as const },
+  { icon: PhTag, title: '近期优惠', hint: '满减活动与使用规则', prompt: prompts[2], action: 'prompt' as const },
+  { icon: PhArrowCounterClockwise, title: '退换货政策', hint: '签收时间与办理流程', prompt: '七天无理由从哪天开始算？', action: 'prompt' as const },
+]
 const shipmentSources: Record<string, string> = { manual: '后台维护', easypost: 'EasyPost' }
 const intentLabels: Record<string, string> = { product: '商品推荐', order_tracking: '订单物流', order_payment: '订单实付', return_policy: '退货资格', return_request: '退货申请', exchange_request: '换货申请', ticket_status: '工单查询', human_handoff: '转人工', faq: '店铺政策', smalltalk: '问候', unknown: '待确认', dynamic_plan: '动态任务规划', cancel_order: '取消订单', modify_address: '修改地址', refund_request: '申请退款' }
 const planningLabels: Record<string, string> = { purchase: '定位历史订单商品', exchange_eligibility: '核对换货初步条件', return_eligibility: '核对退货资格', alternatives: '比较同类商品' }
@@ -68,7 +74,6 @@ let lastTicketReply: { ticket: string; id: string; text: string; file: File | nu
 let eventSource: EventSource | null = null
 let revealTimer: number | null = null
 let revealQueue = ''
-let revealDone = false
 const REVEAL_INTERVAL_MS = 30
 const REVEAL_DRAIN_TICKS = 20
 const live = shallowRef<LiveTrace | null>(null)
@@ -316,10 +321,6 @@ async function poll() {
     if (generation !== viewGeneration) return
     pollError.value = ''
     if (turn.status === 'completed' || turn.status === 'failed') {
-      if (turn.status === 'completed' && (revealQueue || revealTimer !== null)) {
-        schedulePoll()
-        return
-      }
       await refreshMessages(id, generation)
       if (generation !== viewGeneration) return
       closeStream()
@@ -344,18 +345,6 @@ function clearReveal() {
     revealTimer = null
   }
   revealQueue = ''
-  revealDone = false
-}
-
-function finishStream() {
-  if (!live.value) {
-    closeStream()
-    return
-  }
-  clearReveal()
-  closeStream()
-  if (!live.value.planning) live.value = null
-  void poll()
 }
 
 function startReveal() {
@@ -363,7 +352,6 @@ function startReveal() {
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     live.value = { ...live.value, text: live.value.text + revealQueue }
     revealQueue = ''
-    if (revealDone) finishStream()
     return
   }
   revealTimer = window.setInterval(() => {
@@ -372,8 +360,7 @@ function startReveal() {
       return
     }
     if (!revealQueue) {
-      if (revealDone) finishStream()
-      else clearReveal()
+      clearReveal()
       return
     }
     const step = Math.max(1, Math.ceil(revealQueue.length / REVEAL_DRAIN_TICKS))
@@ -422,9 +409,11 @@ function openStream(turnId: string) {
   })
   source.addEventListener('done', () => {
     if (generation !== viewGeneration || eventSource !== source) return
-    revealDone = true
+    // The worker commits cards and text together. Never delay them for the typewriter.
+    if (live.value && revealQueue) live.value = { ...live.value, text: live.value.text + revealQueue }
+    clearReveal()
     closeStream()
-    if (!revealQueue) finishStream()
+    void poll()
   })
   source.onerror = () => {
     if (generation !== viewGeneration || eventSource !== source) return
@@ -830,15 +819,28 @@ onUnmounted(() => {
       <div v-if="historyCursor" class="table-footer"><button class="button-text" :disabled="loadingHistory" @click="refreshHistory(historyCursor)">更多会话</button></div>
     </component>
     <section class="panel chat-panel" :class="{ choosing: picker }" aria-label="客服对话">
-      <div class="panel-heading"><h2>{{ title }}</h2></div>
+      <div class="panel-heading chat-panel-head">
+        <h2>{{ title }}</h2>
+        <button type="button" class="button-text chat-handoff-btn" :disabled="handingOff || loadingConversation || sending" @click="handoff">
+          <PhHeadset :size="16" weight="duotone" aria-hidden="true" />转人工
+        </button>
+      </div>
       <div ref="timeline" class="chat-timeline" @scroll.passive="readPosition" @load.capture="followLatest()" role="log" aria-label="对话消息">
         <p v-if="conversationError" class="error" role="alert">{{ conversationError }} <button class="button-text" @click="loadConversation">重新加载</button></p>
         <LoadingShape v-else-if="loadingConversation" kind="chat" label="正在加载对话…" />
         <div v-else-if="!messages.length" class="chat-welcome">
-          <span class="chat-emblem" aria-hidden="true"><PhChatCircleDots :size="32" weight="duotone" /></span>
+          <span class="chat-emblem" aria-hidden="true"><PhChatCircleDots :size="30" weight="duotone" /></span>
           <h3>你好，需要查什么？</h3>
+          <p class="muted welcome-sub">一句话查询商品、物流与政策，也可以直接拖入或粘贴商品图片。</p>
           <div v-if="context" class="chat-prompts"><button v-for="question in ['这款还有库存吗？','这款多少钱？','有什么优惠？']" :key="question" class="button-secondary" :disabled="locked || working || !!draft" @click="insertText(question)">{{ question }}</button></div>
-          <div v-else class="chat-prompts"><button v-for="example in prompts" :key="example" class="button-secondary" :disabled="working || locked || !!draft" @click="example.includes('物流') ? picker = 'tracking' : prompt(example)">{{ example }}</button></div>
+          <div v-else class="welcome-grid">
+            <button v-for="card in welcomeCards" :key="card.title" type="button" class="welcome-card"
+              :disabled="working || locked || !!draft"
+              @click="card.action === 'tracking' ? picker = 'tracking' : prompt(card.prompt)">
+              <span class="welcome-card-icon" aria-hidden="true"><component :is="card.icon" :size="19" weight="duotone" /></span>
+              <span><strong>{{ card.title }}</strong><small>{{ card.hint }}</small></span>
+            </button>
+          </div>
         </div>
         <div v-for="message in messages" :key="message.id" class="chat-row" :class="[message.role === 'customer' ? 'row-customer' : 'row-agent', { 'chat-fresh': message === messages.at(-1) && !loadingConversation }]">
           <span class="chat-avatar" :data-role="message.role" aria-hidden="true">
@@ -921,20 +923,34 @@ onUnmounted(() => {
           <ul v-if="message.payload.citations?.length" class="chat-citations" aria-label="政策来源">
             <li v-for="citation in message.payload.citations" :key="citation.version_id ?? `${citation.article_key}:${citation.version_no}`">{{ citation.title }} · v{{ citation.version_no }}<span v-if="citation.category"> · {{ citation.category }}</span><span v-if="citation.effective_from"> · 生效于 {{ dateTime(citation.effective_from) }}</span></li>
           </ul>
-          <div v-if="message.text" class="actions message-tools">
-            <button type="button" class="button-text" @click="copyMessage(message)">{{ copied === message.id ? '已复制' : '复制' }}</button>
-            <button type="button" class="button-text" :disabled="locked" @click="insertText('关于「' + message.text.slice(0, 160) + (message.text.length > 160 ? '…' : '') + '」，我想问：')">引用追问</button>
-            <button v-if="message === messages.at(-1) && repeatQuestion" type="button" class="button-text" :disabled="working || locked || !!(draft || imageFile || context)" @click="prompt(repeatQuestion)">重新生成</button>
+          <div v-if="message.text || (message.role === 'assistant' && message.turn_id)" class="message-meta-bar">
+            <div v-if="message.text" class="actions message-tools">
+              <button type="button" class="button-text" @click="copyMessage(message)">
+                <component :is="copied === message.id ? PhCheck : PhCopy" :size="14" aria-hidden="true" />{{ copied === message.id ? '已复制' : '复制' }}
+              </button>
+              <button type="button" class="button-text" :disabled="locked" @click="insertText('关于「' + message.text.slice(0, 160) + (message.text.length > 160 ? '…' : '') + '」，我想问：')">
+                <PhQuotes :size="14" aria-hidden="true" />引用追问
+              </button>
+              <button v-if="message === messages.at(-1) && repeatQuestion" type="button" class="button-text" :disabled="working || locked || !!(draft || imageFile || context)" @click="prompt(repeatQuestion)">
+                <PhArrowClockwise :size="14" aria-hidden="true" />重新生成
+              </button>
+            </div>
+            <div v-if="message.role === 'assistant' && message.turn_id" class="actions message-feedback" aria-label="回答反馈">
+              <button v-for="choice in [true, false]" :key="String(choice)" type="button" class="button-text feedback-btn"
+                :class="{ 'feedback-active': message.feedback === choice }"
+                :aria-pressed="message.feedback === choice" :disabled="Boolean(rating) || message.feedback === choice"
+                @click="rate(message, choice)">
+                <component :is="choice ? PhThumbsUp : PhThumbsDown" :size="14" :weight="message.feedback === choice ? 'fill' : 'regular'" aria-hidden="true" />
+                {{ message.feedback === choice ? '✓ ' : '' }}{{ choice ? '已解决' : '未解决' }}
+              </button>
+            </div>
           </div>
-          <div v-if="message.role === 'assistant' && message.turn_id" class="actions" aria-label="回答反馈">
-            <button v-if="message.feedback === false" class="button-secondary" :disabled="locked" @click="insertText('我的问题还没有解决，补充说明：')">补充问题</button>
-            <button v-if="message.feedback === false && message === messages.at(-1)" class="button-secondary" :disabled="working || locked" @click="handoff">请人工跟进</button>
-            <button v-for="choice in [true, false]" :key="String(choice)" type="button" class="button-text"
-              :aria-pressed="message.feedback === choice" :disabled="Boolean(rating) || message.feedback === choice"
-              @click="rate(message, choice)">{{ message.feedback === choice ? '✓ ' : '' }}{{ choice ? '已解决' : '未解决' }}</button>
+          <div v-if="message.role === 'assistant' && message.feedback === false" class="actions feedback-followup">
+            <button class="button-secondary" :disabled="locked" @click="insertText('我的问题还没有解决，补充说明：')">补充问题</button>
+            <button v-if="message === messages.at(-1)" class="button-secondary" :disabled="working || locked" @click="handoff">请人工跟进</button>
           </div>
           <details v-if="message.role === 'assistant' && message.payload.trace" class="agent-trace">
-            <summary>Agent 处理轨迹 <small>{{ traceSummary(message.payload.trace) }}</small></summary>
+            <summary><span>Agent 处理轨迹</span><small class="trace-badge">{{ traceSummary(message.payload.trace) }}</small></summary>
             <div class="agent-trace-body">
               <div class="trace-row"><span>识别意图</span><div class="trace-chips">
                 <span v-for="intent in message.payload.trace?.intents ?? []" :key="intent" class="trace-chip">{{ intentLabels[intent] ?? intent }}</span>
@@ -1043,18 +1059,20 @@ onUnmounted(() => {
         <input ref="imageInput" type="file" class="chat-image-input" accept="image/jpeg,image/png,image/webp" aria-label="选择商品图片" tabindex="-1" @change="pickImage" />
         <label for="chat-message" class="sr-only">客服消息</label>
         <textarea id="chat-message" @focus="keepComposerVisible" ref="composer" v-model="draft" rows="2" :maxlength="limit" placeholder="输入问题，或粘贴、拖入商品图片" :readonly="sending || Boolean(outbox)" @keydown.ctrl.enter.prevent="!$event.isComposing && canSend && submit()" @keydown.meta.enter.prevent="!$event.isComposing && canSend && submit()" />
-        <div class="split-line">
-          <small><span class="key-hint">Ctrl / ⌘ + Enter 发送 · </span>{{ draft.length }} / {{ limit }}</small>
-          <div class="actions">
-            <button type="button" class="button-text" :disabled="working || locked" @click="picker = picker ? '' : 'tracking'">订单</button>
-            <button type="button" class="button-text" :disabled="working || loadingConversation || Boolean(outbox)" @click="imageInput?.click()">
-              <PhImage :size="18" aria-hidden="true" />添加图片
+        <div class="composer-bar split-line">
+          <div class="actions composer-tools">
+            <button type="button" class="button-text composer-tool" :disabled="working || locked" @click="picker = picker ? '' : 'tracking'">
+              <PhPackage :size="17" aria-hidden="true" />订单
             </button>
-            <button type="button" class="button-text" :disabled="handingOff || loadingConversation || sending" @click="handoff">
-              <PhHeadset :size="18" aria-hidden="true" />转人工
+            <button type="button" class="button-text composer-tool" :disabled="working || loadingConversation || Boolean(outbox)" @click="imageInput?.click()">
+              <PhImage :size="17" aria-hidden="true" />添加图片
             </button>
+            <small class="key-hint">Ctrl / ⌘ + Enter 发送</small>
+          </div>
+          <div class="actions composer-send-group">
+            <small class="char-count">{{ draft.length }} / {{ limit }}</small>
             <button class="lens-host send-button" :disabled="!canSend">
-              <GlassLens />发送<PhPaperPlaneTilt :size="18" weight="fill" aria-hidden="true" />
+              <GlassLens />发送<PhPaperPlaneTilt :size="17" weight="fill" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -1065,26 +1083,109 @@ onUnmounted(() => {
 
 <style scoped>
 .history-toggle { display:none }
-.chat-panel { min-width:0; align-content:start }
+.chat-panel { min-width:0; align-content:stretch }
+.chat-panel-head { gap:.65rem }
+.chat-panel-head h2 { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.chat-handoff-btn { flex:none; min-height:2rem; padding:.25rem .68rem; font-size:.8rem; color:var(--muted); border:1px solid var(--line); background:var(--surface-strong) }
+.chat-handoff-btn:hover { color:var(--brand); border-color:var(--tint-border); background:var(--tint-soft) }
 .chat-timeline .chat-row { flex-shrink:0; min-width:0 }
 .chat-row:has(.chat-block) { width:100% }
 .chat-message, .chat-blocks, .chat-block, .chat-composer { grid-template-columns:minmax(0,1fr); min-width:0 }
 .chat-composer textarea { resize:none; overflow-y:auto }
-.chat-composer.dragging { outline:2px dashed #3d8ed8; outline-offset:-6px; background:#e9f5ff }
+.chat-composer.dragging { outline:2px dashed var(--focus-ring); outline-offset:-6px; background:var(--tint-soft) }
+.chat-composer.dragging::after {
+  content:'松开即可添加商品图片';
+  position:absolute; inset:6px; z-index:4;
+  display:grid; place-items:center;
+  border-radius:.95rem;
+  background:var(--surface-overlay);
+  backdrop-filter:blur(8px);
+  color:var(--brand-deep);
+  font-weight:650;
+  font-size:.92rem;
+  pointer-events:none;
+}
 .chat-composer.dragging > * { pointer-events:none }
-.chat-composer .jump { position:absolute; top:-2.9rem; left:50%; translate:-50%; background:#fffffff5; box-shadow:0 4px 24px #26538026 }
+.chat-composer .jump { position:absolute; top:-2.9rem; left:50%; translate:-50%; background:var(--surface-float); box-shadow:var(--shadow-md) }
+.composer-bar { gap:.5rem; align-items:center }
+.composer-tools { gap:.25rem; align-items:center }
+.composer-tool { min-height:2rem; padding:.25rem .62rem; font-size:.8rem; color:var(--muted) }
+.composer-tool:hover { color:var(--brand) }
+.composer-tools .key-hint { margin-left:.35rem; color:var(--muted-soft); font-size:.73rem }
+.composer-send-group { gap:.65rem; align-items:center }
+.char-count { font-size:.74rem; color:var(--muted-soft); font-variant-numeric:tabular-nums }
+
+/* Welcome 2x2 scenario cards */
+.welcome-sub { font-size:.86rem; max-width:26rem; margin-top:-.35rem }
+.welcome-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:.65rem; width:min(100%, 34rem); margin-top:.35rem; text-align:left }
+.welcome-card {
+  display:flex; align-items:center; justify-content:flex-start; gap:.7rem;
+  min-height:0; padding:.8rem .9rem;
+  border:1px solid var(--line); border-radius:1rem;
+  background:var(--surface-card); color:var(--ink);
+  box-shadow:var(--shadow-xs); white-space:normal; text-align:left; font-weight:500;
+  transition:border-color .16s var(--ease), background-color .16s var(--ease), translate .16s var(--ease), box-shadow .16s var(--ease);
+}
+.welcome-card:hover:not(:disabled) {
+  background:var(--surface-input-focus); border-color:var(--tint-border);
+  box-shadow:var(--shadow-sm); translate:0 -1px;
+}
+.welcome-card-icon {
+  display:grid; place-items:center; flex:none;
+  width:2.2rem; height:2.2rem; border-radius:.7rem;
+  background:var(--tint); color:var(--brand);
+}
+.welcome-card strong { display:block; font-size:.86rem; color:var(--ink-strong); font-weight:620 }
+.welcome-card small { display:block; font-size:.73rem; color:var(--muted); margin-top:.08rem }
+
+/* Compact, quiet message actions */
+.message-meta-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.3rem .65rem; margin-top:.15rem }
+.message-tools { gap:.15rem; flex-wrap:wrap }
+.message-feedback { gap:.15rem; margin-left:auto }
+.message-tools button, .feedback-btn {
+  font-size:.74rem; min-height:1.7rem; padding:.15rem .45rem;
+  color:var(--muted-soft); gap:.26rem; font-weight:540;
+}
+.message-tools button:hover, .feedback-btn:hover { color:var(--brand) }
+.feedback-btn.feedback-active { color:var(--brand-deep); background:var(--tint); border-color:var(--tint-border); opacity:1 }
+.feedback-followup { gap:.45rem; margin-top:.15rem }
+.feedback-followup .button-secondary { min-height:1.95rem; padding:.2rem .72rem; font-size:.78rem }
+.trace-badge {
+  display:inline-flex; align-items:center;
+  padding:.08rem .5rem; border-radius:99rem;
+  background:var(--surface-muted); color:var(--muted);
+  font-size:.66rem; font-variant-numeric:tabular-nums;
+}
+@media (hover:hover) and (pointer:fine) {
+  .row-agent .message-meta-bar { opacity:.62; transition:opacity .16s var(--ease) }
+  .row-agent:is(:hover, :focus-within) .message-meta-bar,
+  .row-agent .message-meta-bar:has(.feedback-active) { opacity:1 }
+  .row-customer .message-tools { opacity:.55; transition:opacity .16s var(--ease) }
+  .row-customer:is(:hover, :focus-within) .message-tools { opacity:1 }
+}
+
 .context-product { display:flex; align-items:center; gap:.7rem; color:inherit; font-size:.87rem; text-decoration:none; min-width:0 }
 .context-product > div:nth-child(2) { flex:1; min-width:0; overflow-wrap:anywhere }
-.context-product small { display:block; margin-top:.2rem; color:#496885 }
+.context-product small { display:block; margin-top:.2rem; color:var(--muted) }
 .context-product :deep(.product-art) { flex:none; width:3rem; height:3rem; min-height:0; border-radius:.82rem }
 .context-product :deep(.product-art-glyph) { font-size:1.6rem; width:100%; height:100% }
-.chat-block { background:linear-gradient(125deg,#f6fbffef,#e6f2ffbd); border-radius:1rem; gap:.6rem }
-.product-track { display:grid; grid-auto-flow:column; grid-auto-columns:100%; gap:.5rem; overflow-x:auto; scroll-snap-type:x mandatory; scrollbar-width:thin; scrollbar-color:#bdd7ed transparent }
+.chat-block { background:var(--surface-panel); border-radius:1rem; gap:.6rem }
+.product-track { display:grid; grid-auto-flow:column; grid-auto-columns:100%; gap:.5rem; overflow-x:auto; scroll-snap-type:x mandatory; scrollbar-width:thin; scrollbar-color:var(--stroke) transparent }
 .product-track .chat-block { scroll-snap-align:start; min-width:0; grid-template-columns:minmax(0,1fr) }
 .product-controls button { min-width:2.1rem; font-size:1rem }
 .chat-block .actions { gap:.4rem; flex-wrap:wrap }
-.message-tools { gap:.35rem; flex-wrap:wrap }
-.message-tools button { font-size:.75rem; min-height:1.75rem; padding:.2rem .35rem; color:#426688 }
+
+/* Full-viewport desktop chat layout */
+@media (min-width: 68.01rem) {
+  :global(.store-shell:has(.chat-panel) .store-main) { padding-bottom: 1.1rem }
+  :global(.store-shell:has(.chat-panel) .page-heading) { margin-bottom: .9rem }
+  .chat-layout { align-items:stretch }
+  .chat-history { position:sticky; top:8.3rem; max-height:calc(100dvh - 10.6rem); display:flex; flex-direction:column }
+  .chat-history-links { flex:1; max-height:none }
+  .chat-panel { height:calc(100dvh - 10.6rem); min-height:30rem; grid-template-rows:auto minmax(0,1fr) auto }
+  .chat-timeline { max-height:none; min-height:0 }
+}
+
 @media (max-width: 640px) {
   :global(.store-shell:has(.chat-layout) .store-sticky) { position:static }
   .page-heading { flex-direction:row; align-items:center; gap:.4rem; margin-bottom:.7rem }
@@ -1095,26 +1196,27 @@ onUnmounted(() => {
   .chat-panel { min-height:0; grid-template-rows:auto auto auto }
   .chat-panel.choosing .chat-timeline { display:none }
   .chat-panel .panel-heading h2 { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; max-width:100% }
-  .chat-panel .panel-heading { padding:.7rem .95rem }
-  .chat-panel .chat-welcome { padding:.2rem 0; gap:.4rem }
-  .chat-welcome .chat-emblem { display:none }
+  .chat-panel .panel-heading { padding:.65rem .85rem }
+  .chat-panel .chat-welcome { padding:.25rem 0; gap:.45rem }
+  .chat-welcome .chat-emblem, .welcome-sub { display:none }
   .chat-welcome h3 { font-size:1.1rem }
-  .chat-welcome .chat-prompts button { font-size:.8rem; min-height:2rem }
+  .welcome-grid { grid-template-columns:1fr; gap:.4rem; width:100% }
+  .welcome-card { padding:.62rem .75rem }
+  .welcome-card-icon { width:1.9rem; height:1.9rem }
   .chat-panel .chat-row { max-width:100%; gap:.35rem }
   .chat-row .chat-message { padding:.7rem }
   .chat-panel .chat-timeline { padding:.6rem; min-height:13rem; max-height:clamp(14rem, 100dvh - 33rem, 52dvh) }
   .chat-composer { padding:.75rem }
-  .chat-composer .actions { gap:.25rem; flex-wrap:wrap }
-  .chat-composer .actions button { font-size:.8rem; padding-inline:.45rem }
-  .chat-composer .split-line { flex-wrap:wrap; gap:.4rem }
+  .composer-tools { gap:.15rem }
+  .composer-tool { font-size:.78rem; padding-inline:.45rem }
+  .char-count { font-size:.7rem }
   .context-product { flex-wrap:wrap; gap:.4rem }
   .context-product > div:nth-child(2) { flex-basis:6rem }
   .chat-block { padding:.6rem }
+  .message-feedback { margin-left:0 }
 }
 @media (max-width: 350px) {
-  .chat-composer .actions { width:100%; justify-content:space-between }
-  .chat-composer .actions button { padding-inline:.4rem }
-  .chat-composer .actions button:not(.send-button) svg { display:none }
+  .composer-tool svg { display:none }
   .page-heading .actions { gap:.25rem }
   .page-heading button { padding-inline:.45rem }
 }

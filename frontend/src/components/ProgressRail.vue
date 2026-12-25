@@ -17,11 +17,11 @@ const index = computed(() => position[props.status])
 </template>
 <style scoped>
 .rail { display:flex; margin:.6rem 0 .25rem; padding:0; list-style:none; font-size:.75rem }
-.rail li { flex:1; text-align:center; color:#607489; position:relative; line-height:1.5 }
-li::before { content:''; display:block; margin:0 auto .4rem; width:10px; height:10px; border-radius:50%; background:#c8d9eb; position:relative; z-index:1 }
-li + li::after { content:''; position:absolute; right:50%; top:4px; width:100%; height:2px; background:#c8d9eb }
-.rail .filled { color:#145f9d }
-.filled::before,.filled::after { background:#3785ca }
-[aria-current]::before { box-shadow:0 0 0 4px #418de02b }
-.blocked::before { background:#bc472e }
+.rail li { flex:1; text-align:center; color:var(--muted-soft); position:relative; line-height:1.5 }
+li::before { content:''; display:block; margin:0 auto .4rem; width:10px; height:10px; border-radius:50%; background:var(--stroke); position:relative; z-index:1 }
+li + li::after { content:''; position:absolute; right:50%; top:4px; width:100%; height:2px; background:var(--stroke) }
+.rail .filled { color:var(--brand) }
+.filled::before,.filled::after { background:var(--brand) }
+[aria-current]::before { box-shadow:0 0 0 4px var(--tint) }
+.blocked::before { background:var(--danger) }
 </style>

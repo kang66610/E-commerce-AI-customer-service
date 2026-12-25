@@ -98,7 +98,7 @@ watch(() => props.mode, () => { pointerKey.value = focusKey.value = null })
 
 <style scoped>
 .drillable { cursor:pointer }
-.drillable:hover { background:#e7f3ff }
+.drillable:hover { background:var(--tint-soft) }
 .distribution-chart { container-type: inline-size; }
 .distribution-empty { color: var(--muted); font-size: .82rem; padding-block: .3rem; }
 .distribution-ring-layout { display: grid; grid-template-columns: minmax(5.4rem, .86fr) minmax(0, 1.15fr); gap: .8rem; align-items: center; }
@@ -110,23 +110,23 @@ watch(() => props.mode, () => { pointerKey.value = focusKey.value = null })
 }
 .distribution-sector-enter-active, .distribution-sector-leave-active { transition: transform .15s ease, opacity .15s ease; }
 .distribution-sector-enter-from, .distribution-sector-leave-to { transform: scale(1); opacity: 0; }
-.distribution-ring-total { position: absolute; inset: 18%; display: grid; place-content: center; text-align: center; padding: .15rem; background: #f8fcff; border-radius: 50%; pointer-events: none; }
+.distribution-ring-total { position: absolute; inset: 18%; display: grid; place-content: center; text-align: center; padding: .15rem; background: var(--surface); border-radius: 50%; pointer-events: none; }
 .distribution-ring-total strong { font-size: clamp(.9rem, 1.8vw, 1.45rem); line-height: 1.12; overflow-wrap: anywhere; }
 .distribution-ring-total small, .distribution-stat small { color: var(--muted); font-size: .68rem; }
 .distribution-tooltip {
   position: absolute; z-index: 1; inset-inline-start: 0; bottom: calc(100% - .45rem); pointer-events: none;
   display: flex; align-items: baseline; gap: .45rem; width: max-content; max-width: min(11rem, 100cqw);
-  padding: .32rem .55rem; color: #153e5f; background: #f8fcff; border: 1px solid #b7d4e8;
-  border-radius: .45rem; box-shadow: 0 4px 14px #274a6c20; font-size: .75rem;
+  padding: .32rem .55rem; color: var(--ink-strong); background: var(--surface-float); border: 1px solid var(--stroke);
+  border-radius: .5rem; box-shadow: var(--shadow-sm); font-size: .75rem;
 }
-.distribution-tooltip > span { white-space: nowrap; color: var(--chart-dark, #1d5d86); font-weight: 650; }
+.distribution-tooltip > span { white-space: nowrap; color: var(--chart-dark, var(--brand-deep)); font-weight: 650; }
 .distribution-tooltip-enter-active, .distribution-tooltip-leave-active { transition: opacity .13s ease, translate .13s ease; }
 .distribution-tooltip-enter-from, .distribution-tooltip-leave-to { opacity: 0; translate: 0 3px; }
 .distribution-legend, .distribution-bars { list-style: none; padding: 0; margin: 0; }
 .distribution-legend { display: grid; gap: .29rem; }
 .distribution-legend li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .35rem; align-items: baseline; font-size: .75rem; border-radius: .2rem; }
-.distribution-legend li:focus-visible { outline: 1px solid var(--chart-color, #4286b6); outline-offset: 2px; }
-.distribution-active { color: var(--chart-dark, #1d5d86); background: var(--chart-soft, #e0effb); }
+.distribution-legend li:focus-visible { outline: 1px solid var(--chart-color, var(--focus-ring)); outline-offset: 2px; }
+.distribution-active { color: var(--chart-dark, var(--brand-deep)); background: var(--chart-soft, var(--tint)); }
 .distribution-dot { width: .45rem; height: .45rem; border-radius: 50%; align-self: center; }
 .distribution-stat { display: grid; text-align: end; line-height: 1.16; font-variant-numeric: tabular-nums; }
 .distribution-bars li { display: grid; gap: .28rem; margin-top: .55rem; }

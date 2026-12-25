@@ -36,6 +36,11 @@ const names: Record<string,string> = { supervisor:'任务调度', verifier:'结�
   product: '商品推荐', order: '订单查询', image: '图片识别', handoff: '人工交接', ticket: '工单查询', action: '订单操作',
   completed: '完成', failed: '失败', queued: '排队中', running: '处理中', expired: '已过期', superseded: '已中止' }
 const base = '/admin/quality'
+function spanShare(spans: Span[], span: Span) {
+  const max = Math.max(1, ...spans.map(item => Number(item.call_ms ?? item.ms ?? 0)))
+  const value = Number(span.call_ms ?? span.ms ?? 0)
+  return Math.max(value > 0 ? 3 : 0, Math.min(100, Math.round((value / max) * 100)))
+}
 async function perform(fn: () => Promise<void>) {
   if (busy.value) return
   error.value = ''
@@ -129,6 +134,7 @@ onMounted(() => {
           <div v-for="(span, i) in run.spans" :key="i" class="stage" :class="{ nested: span.parent != null }">
             <span>{{ span.name.startsWith("agent.") ? (names[span.name.slice(6)] ?? span.name.slice(6)) + "专家" : names[span.name] ?? span.name }}</span><small>{{ span.error || span.mode || span.router || span.status }}</small>
             <strong>{{ span.call_ms ?? span.ms }} ms</strong>
+            <div class="stage-bar full" aria-hidden="true"><i :style="{ width: `${spanShare(run.spans, span)}%` }"></i></div>
             <small v-if="span.intents?.length" class="full">意图 {{ span.intents.join('、') }}</small>
             <small v-if="span.diagnostics" class="full">
               {{ span.diagnostics.reason === 'no_candidates' ? '没有召回候选' : span.diagnostics.reason === 'below_threshold' ? '候选未达阈值' : '有匹配证据' }}
@@ -166,18 +172,21 @@ onMounted(() => {
 <style scoped>
 .history { max-height:24rem; overflow:auto }
 .history article { padding:.7rem; border-radius:.8rem }
-.history .current { background:#e6f2ff }
+.history .current { background:var(--tint) }
 .quality { display:grid; grid-template-columns:minmax(240px, 34%) minmax(0,1fr); gap:18px; align-items:start; margin-top:16px }
 .filters { flex-wrap:wrap }
 .filters input { width:min(100%,340px) }
 .filters select { width:auto }
-.logbook { max-height:76vh; overflow:auto }
-.entry { display:grid; width:100%; gap:6px; justify-items:start; text-align:left; padding:15px 18px; border-radius:0; border-bottom:1px solid var(--line); white-space:normal }
-.entry[aria-current=true] { background:rgba(60,125,210,.1); box-shadow:inset 3px 0 currentColor }
+.logbook { max-height:76vh; overflow:auto; padding:.45rem; display:grid; gap:.22rem; align-content:start }
+.entry { display:grid; width:100%; gap:5px; justify-items:start; text-align:left; padding:11px 13px; border:1px solid transparent; border-radius:.85rem; white-space:normal; color:var(--ink); transition:background-color .16s var(--ease), border-color .16s var(--ease) }
+.entry:hover { background:var(--surface-strong); border-color:var(--line) }
+.entry[aria-current=true] { background:var(--tint); border-color:var(--tint-border); color:var(--brand-deep); box-shadow:none }
 .entry span { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere }
 .detail { overflow-wrap:anywhere }
 .detail h3 { margin:14px 0 8px }
-.stage { display:grid; grid-template-columns:1fr auto auto; gap:6px 14px; align-items:baseline; padding:8px 0; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums }
+.stage { display:grid; grid-template-columns:1fr auto auto; gap:5px 14px; align-items:baseline; padding:9px 0; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums }
+.stage-bar { height:4px; border-radius:99rem; background:var(--surface-muted); overflow:hidden }
+.stage-bar i { display:block; height:100%; border-radius:inherit; background:linear-gradient(90deg, var(--chart-blue), var(--brand)) }
 .nested { margin-left:16px }
 .full { grid-column:1/-1 }
 .review { margin-top:18px; border-top:1px solid var(--line) }

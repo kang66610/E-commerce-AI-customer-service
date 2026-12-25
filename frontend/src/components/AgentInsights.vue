@@ -153,24 +153,24 @@ const panels = computed(()=>[{title:'咨询与解决',items:flow.value}, {title:
 .pair { grid-template-columns:repeat(2,minmax(0,1fr)) }
 .insights h2 { font-size:1.18rem }
 .insights h3 { font-size:1rem; margin-bottom:.45rem }
-.insights small { color:#536e87; font-size:.76rem }
+.insights small { color:var(--muted); font-size:.76rem }
 .insights .split-line { flex-wrap:wrap }
 .insights .panel { min-width:0; padding:1rem }
 .group .panel { max-height:20rem; overflow:auto }
 .insights .panel button.stat.button-text { width:100%; display:flex; justify-content:space-between; flex-wrap:wrap; padding:.45rem .3rem; row-gap:.18rem; font-size:.8rem; text-align:left; background:none; border:0; box-shadow:none; height:auto; white-space:normal; overflow-wrap:anywhere; border-radius:.5rem }
-.insights .panel button.stat.button-text:hover,.turn:hover { background:#eaf4ff }
-.stat i { height:5px; background:linear-gradient(90deg,#498bd0,#63bcb0); border-radius:5px }
+.insights .panel button.stat.button-text:hover,.turn:hover { background:var(--tint-soft) }
+.stat i { height:5px; background:linear-gradient(90deg,var(--chart-blue),var(--chart-teal)); border-radius:5px }
 .insights .panel button.stat.button-text::after { content:''; position:static; flex-basis:100%; order:1; height:0 }
 .stat i { order:2 }
-.series { display:flex; gap:2px; height:9rem; border-bottom:1px solid #cadaec; margin:.8rem 0 .35rem; align-items:end }
+.series { display:flex; gap:2px; height:9rem; border-bottom:1px solid var(--stroke); margin:.8rem 0 .35rem; align-items:end }
 .insights .series .column { flex:1; height:100%; min-width:0; padding:0; display:flex; align-items:end; background:none; box-shadow:none; border:none }
-.column i { background:linear-gradient(#85b8ea,#347bc0); width:100%; border-radius:4px 4px 0 0 }
+.column i { background:linear-gradient(var(--chart-blue),var(--chart-blue-dark)); width:100%; border-radius:4px 4px 0 0 }
 .heat-scroll { overflow:auto }
 .heat { display:grid; gap:4px; grid-template-columns:2rem repeat(24,minmax(18px,1fr)); min-width:590px; text-align:center; margin-top:.6rem }
 .insights .heat .hour { padding:0; border:0; box-shadow:none; min-height:1.45rem; height:1.45rem; border-radius:5px; min-width:0 }
 .insights select { width:auto; font-size:.8rem }
-dialog { margin:auto; width:min(94vw,38rem); max-height:82dvh; background:#f6fbfffa; border:1px solid white; border-radius:1.4rem; color:var(--ink); padding:1.3rem }
-dialog::backdrop { background:#10294b55; backdrop-filter:blur(8px) }
-.turn { display:grid; gap:.22rem; padding:.75rem; font-size:.86rem; border-bottom:1px solid var(--line); text-decoration:none; color:#23547a }
+dialog { margin:auto; width:min(94vw,38rem); max-height:82dvh; background:var(--surface-float); border:1px solid var(--stroke); border-radius:1.4rem; color:var(--ink); padding:1.3rem }
+dialog::backdrop { background:var(--backdrop-scrim); backdrop-filter:blur(8px) }
+.turn { display:grid; gap:.22rem; padding:.75rem; font-size:.86rem; border-bottom:1px solid var(--line); text-decoration:none; color:var(--brand-deep) }
 @media(max-width:1050px){.group,.pair { grid-template-columns:minmax(0,1fr) }}
 </style>

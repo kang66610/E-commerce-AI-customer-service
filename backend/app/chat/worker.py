@@ -1,9 +1,11 @@
-from contextlib import contextmanager
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import json
 import logging
-from time import monotonic, sleep
+from threading import Event
+from time import monotonic
 from uuid import UUID, uuid4
 
 import click
@@ -273,7 +275,12 @@ def process_one(application, graph):
     claim = claim_one(engine)
     if claim is None:
         return False
-    with attempt(engine, claim) as tracking:
+    return process_claim(application, graph, claim)
+
+
+def process_claim(application, graph, claim):
+    engine = engine_for(application)
+    with application.app_context(), attempt(engine, claim) as tracking:
         return execute_claim(application, graph, engine, claim, tracking)
 
 
@@ -379,39 +386,77 @@ def heartbeat(engine, worker_id, now=None):
         db.query(WorkerHeartbeat).filter(WorkerHeartbeat.last_seen < now - timedelta(days=1)).delete()
 
 
+def run_queue(application, graphs, poll_interval, stop=None):
+    """Lease only when an execution slot is free. The database remains the sole backlog."""
+    engine = engine_for(application)
+    stop = stop or Event()
+    idle = list(graphs)
+    running = {}
+    worker_id = str(uuid4())
+    next_heartbeat = 0
+    interval = min(poll_interval, 10)
+    with ThreadPoolExecutor(max_workers=len(idle), thread_name_prefix="support-turn") as pool:
+        while not stop.is_set():
+            try:
+                if monotonic() >= next_heartbeat:
+                    heartbeat(engine, worker_id)
+                    next_heartbeat = monotonic() + 10
+                while idle and not stop.is_set():
+                    claim = claim_one(engine)
+                    if claim is None:
+                        break
+                    graph = idle.pop()
+                    future = pool.submit(process_claim, application, graph, claim)
+                    running[future] = (graph, claim)
+            except SQLAlchemyError as error:
+                LOGGER.warning("Text support queue temporarily unavailable (%s)", type(error).__name__)
+            if not running:
+                stop.wait(interval)
+                continue
+            # Keep accepting new work while slower sessions await remote inference.
+            done, _ = wait(running, timeout=interval if idle else 1, return_when=FIRST_COMPLETED)
+            for future in done:
+                graph, claim = running.pop(future)
+                idle.append(graph)
+                try:
+                    future.result()
+                except Exception as error:
+                    # If even failure persistence failed, the existing lease recovery owns the retry.
+                    LOGGER.error("Turn runner failed turn=%s error=%s", claim.turn_id, type(error).__name__)
+
+
 @click.command("run-worker")
 @click.option("--once", is_flag=True, help="Process up to one queued turn, then exit.")
 @click.option("--local-routing", is_flag=True, help="Use local text routing even when a model is configured.")
-@click.option("--poll-interval", default=0.5, type=click.FloatRange(min=0.1), show_default=True)
+@click.option("--poll-interval", default=0.2, type=click.FloatRange(min=0.1), show_default=True)
+@click.option("--concurrency", envvar="CHAT_WORKER_CONCURRENCY", default=4, type=click.IntRange(1, 8),
+              show_default=True, help="Maximum simultaneous PostgreSQL chat turns per worker.")
 @with_appcontext
-def run_worker(once, local_routing, poll_interval):
+def run_worker(once, local_routing, poll_interval, concurrency):
     """Run the text-support turn queue."""
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("app").setLevel(logging.INFO)
     application = current_app._get_current_object()
-    classifier = None if local_routing else model_router(application.config)
-    composer = None if local_routing else reply_composer(application.config)
-    with checkpoint_store(application) as checkpointer:
-        graph = build_graph(checkpointer, classifier, composer, model_advisor(application.config) if classifier else None)
+    if once or engine_for(application).dialect.name != "postgresql":
+        concurrency = 1
+    with ExitStack() as stack:
+        graphs = []
+        for _ in range(concurrency):
+            # Each slot exclusively owns its saver connection, graph and model callbacks.
+            checkpointer = stack.enter_context(checkpoint_store(application))
+            classifier = None if local_routing else model_router(application.config)
+            composer = (reply_composer(application.config)
+                        if not local_routing and application.config.get("CHAT_MODEL_COMPOSE") else None)
+            advisor = model_advisor(application.config) if classifier else None
+            graphs.append(build_graph(checkpointer, classifier, composer, advisor))
         if not once and application.config["RAG_ENABLED"]:
             from ..embeddings import embed_query, rerank
             # Warm both local encoders before advertising readiness.
             embed_query("配送")
             rerank("配送", ["配送说明"])
-        click.echo("Text support worker ready. Classifier: " + ("configured model" if classifier else "local routing"))
+        click.echo("Text support worker ready. Classifier: " + ("configured model" if classifier else "local routing")
+                   + f". Concurrency: {concurrency}")
         if once:
-            process_one(application, graph)
+            process_one(application, graphs[0])
             return
-        engine = engine_for(application)
-        worker_id = str(uuid4())
-        next_heartbeat = 0
-        while True:
-            try:
-                if monotonic() >= next_heartbeat:
-                    heartbeat(engine, worker_id)
-                    next_heartbeat = monotonic() + 10
-                if process_one(application, graph):
-                    continue
-            except SQLAlchemyError as error:
-                LOGGER.warning("Text support queue temporarily unavailable (%s)", type(error).__name__)
-            sleep(min(poll_interval, 10))
+        run_queue(application, graphs, poll_interval)

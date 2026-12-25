@@ -1,7 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 import os
-from threading import Barrier
+from threading import Barrier, Event
+from time import monotonic, sleep
 from uuid import UUID, uuid4
 
 import pytest
@@ -60,6 +62,55 @@ def status(client, turn_path):
 
 def timeline(client, path):
     return client.get(f"/api/v1{path}/messages").json["items"]
+
+
+def test_queue_parallelism_backpressure_and_conversation_order(pg_app):
+    owner = signed_in(pg_app, "customer1")
+    paths = [conversation(owner) for _ in range(3)]
+    first = [submit(owner, path, f"查 {number} 的物流")[0]
+             for path, number in zip(paths, ["ORD001", "ORD002", "ORD001"])]
+    ready, release, stop = Barrier(3), Event(), Event()
+
+    def gated_classifier(*args, **kwargs):
+        from app.conversation_graph.router import ModelRoute
+        if not release.is_set():
+            ready.wait(timeout=10)
+            assert release.wait(10)
+        return ModelRoute(intents=["order_tracking"])
+
+    def completed(turn):
+        deadline = monotonic() + 10
+        while monotonic() < deadline:
+            if status(owner, turn)["status"] == "completed":
+                return
+            sleep(.05)
+        pytest.fail(f"No completed turn: {turn}")
+
+    with ExitStack() as stack:
+        graphs = [build_graph(stack.enter_context(worker.checkpoint_store(pg_app)), classify=gated_classifier)
+                  for _ in range(2)]
+        pool = stack.enter_context(ThreadPoolExecutor(1))
+        loop = pool.submit(worker.run_queue, pg_app, graphs, .05, stop)
+        try:
+            ready.wait(timeout=15)
+            assert [status(owner, t)["status"] for t in first] == ["running", "running", "queued"]
+            conflict = change(owner, "POST", paths[0] + "/turns", {
+                "client_message_id": str(uuid4()), "text": "这单能退吗？"})
+            assert conflict.status_code == 409 and conflict.json["error"]["code"] == "TURN_IN_PROGRESS"
+            release.set()
+            for turn in first:
+                completed(turn)
+            followups = [submit(owner, path, "这单能退吗？")[0] for path in paths[:2]]
+            for i, turn in enumerate(followups):
+                completed(turn)
+                rows = timeline(owner, paths[i])
+                assert [r["role"] for r in rows] == ["customer", "assistant"] * 2
+                assert [r["seq"] for r in rows] == [1, 2, 3, 4]
+                assert f"ORD00{i + 1} 的退货资格" in rows[-1]["text"]
+        finally:
+            release.set()
+            stop.set()
+            loop.result(timeout=15)
 
 
 def test_postgres_planner_reads_purchase_evidence_and_reports_tool_steps(pg_app):

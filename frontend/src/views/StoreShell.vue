@@ -69,7 +69,6 @@ async function logout() {
             <span class="brand-mark" aria-hidden="true">千</span>
             <span>千姬商城<small>QIANJI RETAIL</small></span>
           </RouterLink>
-          <ThemePicker />
           <form class="store-search" role="search" @submit.prevent="submitSearch">
             <label class="sr-only" for="store-search-input">搜索全部商品</label>
             <PhMagnifyingGlass :size="20" aria-hidden="true" />
@@ -88,13 +87,14 @@ async function logout() {
             <RouterLink class="link-button button-secondary lens-host" to="/customer">
               <GlassLens /><PhPackage :size="18" aria-hidden="true" />我的订单
             </RouterLink>
-            <RouterLink class="link-button button-secondary lens-host" to="/customer/chat"
+            <RouterLink class="link-button lens-host account-chat" to="/customer/chat"
               :class="{ 'current-action': route.name === 'customer-chat' }">
               <GlassLens /><PhHeadset :size="18" aria-hidden="true" />在线客服
             </RouterLink>
             <button v-if="user" class="button-secondary lens-host" :disabled="busy" @click="logout">
               <GlassLens /><PhSignOut :size="17" aria-hidden="true" />退出登录
             </button>
+            <ThemePicker />
           </nav>
         </div>
       </header>

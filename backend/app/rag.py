@@ -155,8 +155,39 @@ def reciprocal_rank_fusion(lists, k=60):
     return scores
 
 
-@measured("rewrite")
+REWRITE_TERMS = ("退货", "换货", "售后", "优惠", "配送", "物流", "发票", "保修", "会员", "积分", "退款")
+FOLLOWUP = re.compile(r"^(?:那(?:么)?|它|这个|那个|这种|这样|这项|这条|之前那个)|(?:呢|怎么办|多久|谁出|谁付)$")
+
+
+def rewrite_context(question, recent):
+    text = re.sub(r"[\s？?。！!，,]", "", question)
+    if not text or not recent:
+        return ""
+    # An explicit topic wins even when the sentence begins with a discourse marker like 那.
+    if any(term in text for term in REWRITE_TERMS) or re.search(r"(?:运费|邮费).*(?:谁承担|谁出|谁付|多少)", text):
+        return ""
+    if not FOLLOWUP.search(text) and not re.fullmatch(r"(?:几天|多久|多少钱|怎么弄|怎么退|谁承担|运费|邮费)", text):
+        return ""
+    if len(text) > 12 or re.search(r"[A-Za-z0-9]{3,}", text):
+        return ""
+    for row in reversed(recent[-4:]):
+        if row.get("role") not in ("customer", "user"):
+            continue
+        previous = row.get("text") or ""
+        terms = [word for word in REWRITE_TERMS if word in previous]
+        if any(word in text for word in ("运费", "邮费", "寄回")):
+            terms = [word for word in terms if word in ("退货", "换货", "售后", "配送")]
+        return terms[0] if len(terms) == 1 else ""
+    return ""
+
+
 def rewrite_query(question, recent=None):
+    history = rewrite_context(question, recent)
+    return _rewrite_followup(question, history) if history else question
+
+
+@measured("rewrite")
+def _rewrite_followup(question, history):
     model = config("CHAT_MODEL")
     key = config("CHAT_MODEL_API_KEY")
     if not model or not key or not config("RAG_QUERY_REWRITE", True):
@@ -166,18 +197,21 @@ def rewrite_query(question, recent=None):
 
         from .model_options import chat_options
 
-        history = "、".join(dict.fromkeys(word for row in (recent or [])[-4:]
-                            for word in ("退货", "换货", "优惠", "配送", "物流", "发票", "保修")
-                            if word in (row.get("text") or "")))
         chain = ChatOpenAI(**chat_options(current_app.config, "CHAT_MODEL", timeout=4, max_tokens=80))
         message = chain.invoke([
-            ("system", "把顾客的客服问题改写为一条独立的检索查询。保留品类、政策主题和关键限定词；"
-                       "不要回答问题，不要编造信息。只输出查询本身，不超过 60 个汉字。"),
-            ("human", f"最近对话：\n{history}\n\n当前问题：{redact(question)[:500]}"),
+            ("system", "仅用上一轮相关主题补全当前问题的指代，保留原问题的限制条件。禁止回答问题，"
+                       "禁止拼接无关旧话题或编造事实。只输出一条检索问句，不得输出空串、查询：等前缀或解释。"
+                       "无法确定时原样返回当前问题。"),
+            ("human", f"上一轮相关主题：\n{history}\n\n当前问题：{redact(question)[:500]}"),
         ])
         content = getattr(message, "content", "")
         rewritten = content.strip().strip('“”"') if isinstance(content, str) else ""
-        return redact(rewritten)[:120] or question
+        if (not rewritten or len(rewritten) > 60 or history not in rewritten
+                or re.search(r"[：:\n]|^(?:答案|答复|查询)|(?:应该|应当|根据规定|由商家|由顾客)", rewritten)
+                or any(t in rewritten and t not in question and t != history for t in REWRITE_TERMS)
+                or any(t in question and t not in rewritten for t in ("运费", "邮费", "多久", "几天", "多少"))):
+            return question
+        return redact(rewritten)
     except Exception as error:  # noqa: BLE001 - rewrite is optional
         LOGGER.warning("RAG query rewrite unavailable (%s)", type(error).__name__)
         return question
@@ -271,6 +305,8 @@ EXPANSIONS = (
     ("return", r"(?:七天|7天|无理由|退货).{0,8}(?:从哪天|怎么算|从什么时间|从什么时候|几天内|多久内)", "签收后几天内可以申请退货？"),
     ("return", r"(?:退货|寄回).{0,8}(?:准备|材料|带什么|包装|配件)", "签收后如何申请退货？需要准备哪些材料和包装？"),
     ("return", r"(?:怎么|如何|怎样)(?:申请)?退(?:回去|回|货|掉)", "签收后如何申请退货？"),
+    ("promotion", r"^(?:那|那么)?(?:会员)?积分(?:呢|怎么用|如何使用)[？?]?$", "会员积分和满减如何使用？"),
+    ("promotion", r"^(?:那么?|请问|另外)?(?:最近|当前|现在|目前)?的?(?:会员)?(?:有优惠吗|优惠|优惠活动|满减活动)(?:呢|有哪些|是什么)?$", "当前会员有哪些优惠和满减活动？"),
     ("promotion", r"(?:有(?:什么|哪些)优惠|最近有什么活动|有什么折扣|有什么满减|优惠活动有哪些)", "当前会员有哪些优惠和满减活动？"),
     ("account", r"(?:订单.{0,6}(?:找不到|不见了|看不到)|(?:找不到|看不到).{0,5}订单)", "为什么没有看到我的订单？"),
 )
@@ -296,6 +332,9 @@ def retrieve_knowledge(question, topics=None, category="", recent=None, turn_id=
     moment = moment or datetime.now(UTC)
     topics = [topic for topic in (topics or []) if topic]
     category = (category or "").strip()
+    if (topics == ["delivery"] and re.search("运费|邮费", question)
+            and rewrite_context(question, recent) in {"退货", "换货", "售后"}):
+        topics = ["return"]
     if not config("RAG_ENABLED", True):
         return _legacy_retrieval(question, topics, category, moment, started, turn_id, debug, log)
     focused = focus_query(question, topics)

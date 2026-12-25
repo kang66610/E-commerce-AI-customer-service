@@ -82,15 +82,25 @@ onMounted(load)
     </RouterLink>
   </section>
 
-  <div class="service-columns">
+  <section v-if="!user" class="panel service-guest-banner" aria-label="登录提示">
+    <div>
+      <strong>登录后同步你的订单、工单与会话记录</strong>
+      <p class="muted">也可以先直接逛逛下方商品库，或进入帮助中心查看售后政策。</p>
+    </div>
+    <div class="actions">
+      <RouterLink class="link-button" to="/login">去登录</RouterLink>
+      <RouterLink class="button-secondary link-button" to="/customer/help">查看帮助中心</RouterLink>
+    </div>
+  </section>
+
+  <div v-else class="service-columns">
     <section class="panel" aria-label="最近订单">
       <div class="panel-heading"><h2>最近订单</h2><RouterLink class="button-text link-button" to="/customer">全部订单 →</RouterLink></div>
-      <p v-if="!user" class="panel-body muted">登录后查看订单和物流进度。<RouterLink class="button-text" to="/login">去登录</RouterLink></p>
-      <LoadingShape v-else-if="loading" kind="rows" label="正在加载订单…" />
+      <LoadingShape v-if="loading" kind="rows" label="正在加载订单…" />
       <p v-else-if="!orders.length" class="panel-body muted">还没有订单。</p>
       <div v-else class="service-orders">
         <RouterLink v-for="order in orders" :key="order.order_no" class="service-order-row" :to="{ path: '/customer', query: { order: order.order_no } }">
-          <div><strong class="mono">{{ order.order_no }}</strong><small>{{ dateTime(order.placed_at) }}</small></div>
+          <div><strong class="mono" :title="order.order_no">{{ order.order_no }}</strong><small>{{ dateTime(order.placed_at) }}</small></div>
           <span class="status" :data-state="order.status">{{ labels[order.status] }}</span>
           <strong class="numeric">{{ order.paid_cents == null ? '合计' : '实付' }} {{ money(order.paid_cents ?? order.total_cents) }}</strong>
         </RouterLink>
@@ -99,14 +109,13 @@ onMounted(load)
 
     <section class="panel" aria-label="进行中工单">
       <div class="panel-heading"><h2>进行中工单</h2><small>超过 1 天未结案建议关注</small></div>
-      <p v-if="!user" class="panel-body muted">登录后查看售后和人工工单进度。</p>
-      <LoadingShape v-else-if="loading" kind="rows" label="正在加载工单…" />
+      <LoadingShape v-if="loading" kind="rows" label="正在加载工单…" />
       <p v-else-if="!tickets.length" class="panel-body muted">当前没有进行中的工单。</p>
       <div v-else class="service-tickets">
         <RouterLink v-for="ticket in tickets" :key="ticket.ticket_no" class="service-ticket-row"
           :to="ticket.conversation_id ? { name: 'customer-chat', params: { conversationId: ticket.conversation_id }, query: { ticket: ticket.ticket_no } } : '/customer/chat'">
           <div class="split-line"><strong>{{ ticketKinds[ticket.kind] }}</strong><span class="status" :data-state="ticket.status">{{ ticketStatuses[ticket.status] }}</span></div>
-          <small class="mono">{{ ticket.ticket_no }} · {{ dateTime(ticket.updated_at) }}</small>
+          <small class="mono" :title="ticket.ticket_no">{{ ticket.ticket_no }} · {{ dateTime(ticket.updated_at) }}</small>
           <small>{{ ticket.summary }}</small>
         </RouterLink>
       </div>
@@ -133,3 +142,18 @@ onMounted(load)
     </div>
   </section>
 </template>
+
+<style scoped>
+.service-guest-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .85rem 1.25rem;
+  margin-top: 1.1rem;
+  padding: 1.05rem 1.25rem;
+  background: var(--surface-panel);
+}
+.service-guest-banner strong { display: block; font-size: .95rem; color: var(--ink-strong); }
+.service-guest-banner p { margin-top: .2rem; font-size: .82rem; }
+</style>

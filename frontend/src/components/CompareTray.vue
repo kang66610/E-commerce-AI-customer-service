@@ -62,16 +62,16 @@ async function open() {
 <style scoped>
 .tray { display:flex; gap:.35rem; align-items:center; overflow:auto; padding:.2rem }
 .tray button { flex:none; font-size:.78rem }
-dialog { margin:auto; width:min(50rem,96vw); max-height:88dvh; padding:1.2rem; border:1px solid white; border-radius:1.5rem; color:var(--ink); background:#f5fafff7; box-shadow:0 20px 80px #0c335848 }
-dialog::backdrop { background:#0d2e5255; backdrop-filter:blur(9px) }
+dialog { margin:auto; width:min(50rem,96vw); max-height:88dvh; padding:1.2rem; border:1px solid var(--stroke); border-radius:1.5rem; color:var(--ink); background:var(--surface-float); box-shadow:var(--shadow-lg) }
+dialog::backdrop { background:var(--backdrop-scrim); backdrop-filter:blur(9px) }
 dialog .split-line { margin-bottom:1rem; flex-wrap:wrap }
 label { display:flex; gap:.3rem; align-items:center; font-size:.82rem }
 input { width:auto }
-th small { display:block; margin-top:.28rem; color:#5a7390; font-size:.7rem }
+th small { display:block; margin-top:.28rem; color:var(--muted); font-size:.7rem }
 table th { text-transform:none; letter-spacing:normal }
 dialog input[type=checkbox] { height:1rem; min-height:0; width:1rem; padding:0; border-radius:.25rem }
 th,td { white-space:normal; min-width:8.5rem; max-width:14rem; overflow-wrap:anywhere; padding:.75rem }
-th:first-child { min-width:4rem; position:sticky; left:0; z-index:1; background:#eaf4ff }
+th:first-child { min-width:4rem; position:sticky; left:0; z-index:1; background:var(--surface-muted) }
 th :deep(.product-art) { width:3.2rem; height:3.2rem; min-height:0; border-radius:1rem; margin-bottom:.5rem }
 th :deep(.product-art-glyph) { font-size:1.75rem; width:100%; height:100% }
 @media(max-width:540px) {

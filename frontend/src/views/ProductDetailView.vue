@@ -61,11 +61,11 @@ watch(() => route.params.sku, async (sku, _previous, onCleanup) => {
         <p>{{ product.description }}</p>
         <small class="muted">商品图为演示素材，具体款式以规格为准。</small>
         <p v-if="product.sold_units != null" class="muted">已售 {{ product.sold_units }} 件 · 按已发货及已送达件数统计，含模拟订单</p>
-        <dl v-if="Object.keys(product.attributes).length" class="product-attributes">
-          <template v-for="(value, key) in product.attributes" :key="key">
+        <dl v-if="Object.keys(product.attributes).length" class="product-attributes spec-grid">
+          <div v-for="(value, key) in product.attributes" :key="key" class="spec-item">
             <dt>{{ key }}</dt>
             <dd>{{ value }}</dd>
-          </template>
+          </div>
         </dl>
 
         <p class="product-service">正品保障 · 7 天无忧退货 · 在线客服随时响应</p>
@@ -93,3 +93,36 @@ watch(() => route.params.sku, async (sku, _previous, onCleanup) => {
     </section>
   </template>
 </template>
+
+<style scoped>
+.spec-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .5rem;
+  margin: .2rem 0;
+}
+.spec-item {
+  display: grid;
+  gap: .15rem;
+  padding: .6rem .8rem;
+  border: 1px solid var(--line);
+  border-radius: .8rem;
+  background: var(--surface-panel);
+}
+.spec-item dt {
+  color: var(--muted-soft);
+  font-size: .7rem;
+  font-weight: 560;
+  letter-spacing: .04em;
+}
+.spec-item dd {
+  margin: 0;
+  color: var(--ink-strong);
+  font-size: .86rem;
+  font-weight: 560;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 480px) {
+  .spec-grid { grid-template-columns: 1fr; }
+}
+</style>
