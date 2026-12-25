@@ -1,8 +1,9 @@
 from flask import Blueprint, abort, request
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 
+from .catalog import catalog_search
+from .catalog_3c import FEATURED_HEROES
 from .db import get_db
-from .http import matching_text
 from .models import Order, OrderItem, Product
 from .market import MARKET
 
@@ -23,7 +24,9 @@ def with_sales(query):
 def store_product(row, units):
     entry = MARKET.get(row.sku)
     specs = "、".join((row.attributes_json or {}).values())
-    description = entry[1] if entry and row.name == entry[0]["name"] else ""
+    description = (row.description or "").strip()
+    if not description:
+        description = entry[1] if entry and row.name == entry[0]["name"] else ""
     if not description:
         tip = {"键盘": "选购时请确认桌面空间和设备连接方式。", "手表": "选购时可对照腕围确认表盘大小。",
                "耳机": "请先核对播放设备的音频接口和连接方式。", "音箱": "摆放时建议为出音孔留出空间。",
@@ -65,7 +68,10 @@ def products():
         query = query.where(Product.category == category)
     term = request.args.get("q", "")
     if term.strip():
-        query = query.where(matching_text(term, Product.name, Product.sku, Product.category, Product.brand))
+        query = query.where(catalog_search(term))
+    featured = request.args.get("featured", "") == "1"
+    if featured:
+        query = query.where(Product.sku.in_(FEATURED_HEROES))
     min_price = request.args.get("min_price_cents", type=int)
     max_price = request.args.get("max_price_cents", type=int)
     if any(value is not None and value < 0 for value in (min_price, max_price)):
@@ -76,7 +82,12 @@ def products():
         query = query.where(Product.price_cents <= max_price)
     total = get_db().scalar(select(func.count()).select_from(query.subquery()))
     query, units = with_sales(query)
-    if sort == "sales":
+    if featured:
+        query = query.order_by(case(
+            *[(Product.sku == sku, index) for index, sku in enumerate(FEATURED_HEROES)],
+            else_=len(FEATURED_HEROES),
+        ))
+    elif sort == "sales":
         query = query.order_by(units.desc(), Product.sku)
     elif sort == "price_asc":
         query = query.order_by(Product.price_cents, Product.sku)

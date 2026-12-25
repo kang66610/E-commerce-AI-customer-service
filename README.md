@@ -30,7 +30,7 @@ npm.cmd ci
 Pop-Location
 ```
 
-新库应到达迁移 `0018`。启用知识库向量检索前，数据库账号需要能执行 `CREATE EXTENSION vector`（迁移 `0016` 会自动尝试）。两个初始化命令可以重复运行。`seed-demo` 提供基础账号、商品目录、四笔基础订单和知识库。`seed-operations` 追加 90 笔相互关联的经营订单及配送、客服、工单、售后和评测记录。已有数据库先停止 API 和 Worker，执行 `alembic upgrade head` 后再启动。
+新库应到达迁移 `0019`。启用知识库向量检索前，数据库账号需要能执行 `CREATE EXTENSION vector`（迁移 `0016` 会自动尝试）。两个初始化命令可以重复运行。`seed-demo` 提供基础账号、商品目录、四笔基础订单和知识库。`seed-operations` 追加 90 笔相互关联的经营订单及配送、客服、工单、售后和评测记录。已有数据库先停止 API 和 Worker，执行 `alembic upgrade head` 后再启动。
 
 ### 2. 启动三个进程
 
@@ -257,7 +257,8 @@ MiMo JSON 模式复测增加了一张公开音箱照片。五张商品样片各�
 
 仅在本地演示库初始化完成后，在 `backend/` 运行 `..\.venv\Scripts\python.exe -m flask --app app:create_app seed-market`。整批采用事务导入，已存在 ORDZM 订单时跳过。重启 API 后打开商品目录。
 
-- `backend/app/market.txt` 包含 70 款商品。QJ-M 编号对应 DummyJSON 商品 ID，本地 WebP 的来源见 `frontend/public/goods/SOURCES.txt`。图片仅用于本地展示，商用前需核验授权。价格、规格、中文说明及库存为演示设定，未核实市场报价。旧款使用品类示意图。
+- `backend/app/market.txt` 包含 70 款商品。QJ-M 编号对应 DummyJSON 商品 ID，本地 WebP 的来源见 `frontend/public/goods/SOURCES.txt`。图片仅用于本地展示，商用前需核验授权。价格、规格、中文说明及库存为演示设定，未核实市场报价。
+- 千姬 3C 目录由 `seed-demo` 写入约 300 款键盘、耳机、手表、音箱和配件。已有演示库可再执行 `enrich-catalog`，刷新名称、售价、描述，并补齐 ORD3C 模拟销量。首页主推 `QJ-001`、`QJ-002`、`QJ-003`、`QJ-005`。目录搜索会匹配名称、描述和规格。3C 商品图来源见 `frontend/public/goods/CATALOG-SOURCES.txt`。
 - 480 个禁用登录的模拟账号，以及 customer1、customer2 各 6 单，共 2,400 笔 ORDZM 历史订单。运单前缀 QJDEMO。金额及物流均为模拟，不请求支付或承运商接口，不扣减现有库存。
 - 销量为已发货及已送达的累计件数，未扣除售后退货。模拟订单计入看板和 CSV，不能作为实际营收凭据。该命令只用于演示环境。
 

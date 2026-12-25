@@ -30,7 +30,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    featured.value = (await api<StorePage>('/store/products?sort=recommended&limit=4')).items
+    featured.value = (await api<StorePage>('/store/products?featured=1&limit=4')).items
   } catch (reason) {
     error.value = messageFor(reason)
   }
@@ -126,7 +126,7 @@ onMounted(load)
   </section>
 
   <section class="home-section" :aria-busy="loading">
-    <header class="section-heading"><h2>商品库</h2><RouterLink to="/products">全部商品 →</RouterLink></header>
+    <header class="section-heading"><h2>主推数码</h2><RouterLink to="/products">全部商品 →</RouterLink></header>
     <LoadingShape v-if="loading && !featured.length" label="正在加载商品…" kind="catalog" />
     <div v-else class="product-grid">
       <ProductCard v-for="product in featured" :key="product.sku" :product="product" />

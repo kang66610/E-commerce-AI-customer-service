@@ -23,6 +23,7 @@ from .preferences import preferences
 from .quality import evaluate_rag, quality
 from .rag import reindex_kb
 from .rag_setup import setup_rag
+from .catalog_3c import enrich_catalog
 from .market import seed_market
 from .seed import seed_demo
 from .seed_operations import seed_operations
@@ -102,6 +103,7 @@ def create_app(config=None):
     application.register_blueprint(admin_tools)
     application.register_blueprint(store)
     application.cli.add_command(seed_demo)
+    application.cli.add_command(enrich_catalog)
     application.cli.add_command(seed_market)
     application.cli.add_command(seed_operations)
     application.cli.add_command(evaluate_support)

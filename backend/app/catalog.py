@@ -1,11 +1,11 @@
 from typing import Annotated, Literal
 
-from flask import abort
+from flask import abort, request
 from pydantic import Field, field_validator, model_validator
-from sqlalchemy import case, select
+from sqlalchemy import String, and_, case, cast, func, or_, select
 
 from .db import get_db
-from .http import Input, filter_value, matching_text, page, search_pattern
+from .http import Input, filter_value, page
 from .models import Product
 
 
@@ -31,6 +31,7 @@ class ProductCreate(Input):
     name: Name
     category: Category
     brand: Brand | None = None
+    description: Annotated[str, Field(max_length=500)] = ""
     price_cents: Amount
     stock_qty: Stock
     status: ProductStatus = "active"
@@ -43,6 +44,7 @@ class ProductPatch(Input):
     name: Name | None = None
     category: Category | None = None
     brand: Brand | None = None
+    description: Annotated[str, Field(max_length=500)] | None = None
     price_cents: Amount | None = None
     stock_qty: Stock | None = None
     status: ProductStatus | None = None
@@ -53,10 +55,42 @@ class ProductPatch(Input):
     @model_validator(mode="after")
     def require_values(self):
         if not self.model_fields_set or any(
-            getattr(self, field) is None for field in self.model_fields_set - {"brand", "attributes"}
+            getattr(self, field) is None for field in self.model_fields_set - {"brand", "attributes", "description"}
         ):
             raise ValueError("Missing product fields")
         return self
+
+
+SEARCH_LABELS = ("智能手表", "机械键盘", "降噪耳机", "便携音箱", "手表", "耳机", "键盘", "音箱", "配件")
+
+
+def query_tokens(text):
+    tokens = []
+    for part in text.strip().lower()[:120].split():
+        tokens.extend(_peel_token(part))
+    return [token for token in tokens if token]
+
+
+def _peel_token(part):
+    for label in SEARCH_LABELS:
+        if part.endswith(label) and len(part) > len(label):
+            return _peel_token(part[:-len(label)]) + [label]
+    return [part]
+
+
+def catalog_search(term):
+    tokens = query_tokens(term)
+    if not tokens:
+        return True
+    columns = (Product.name, Product.sku, Product.category, Product.brand, Product.description)
+    attributes = func.lower(cast(Product.attributes_json, String))
+    checks = []
+    for token in tokens:
+        checks.append(or_(
+            *(func.lower(column).contains(token, autoescape=True) for column in columns),
+            attributes.contains(token, autoescape=True),
+        ))
+    return and_(*checks)
 
 
 def product_json(row, admin=False):
@@ -66,7 +100,7 @@ def product_json(row, admin=False):
     }
     if admin:
         data.update(id=str(row.id), stock_qty=row.stock_qty, status=row.status,
-                    attributes=row.attributes_json or {})
+                    description=row.description or "", attributes=row.attributes_json or {})
     return data
 
 
@@ -84,9 +118,9 @@ def recommend_products(category=None, term=None, max_price_cents=None, *, brand=
     if category:
         query = query.where(Product.category == category)
     if term:
-        query = query.where(matching_text(term, Product.name, Product.sku, Product.brand))
+        query = query.where(catalog_search(term))
     if brand:
-        query = query.where(matching_text(brand, Product.brand))
+        query = query.where(func.lower(Product.brand).contains(brand.strip().lower()[:120], autoescape=True))
     if max_price_cents is not None:
         query = query.where(Product.price_cents <= max_price_cents)
     for key, value in (attributes or {}).items():
@@ -103,7 +137,7 @@ def recommend_products(category=None, term=None, max_price_cents=None, *, brand=
 
 def catalog_page(admin=False):
     base = select(Product) if admin else available_products()
-    query = base.where(search_pattern(Product.name, Product.sku, Product.category, Product.brand))
+    query = base.where(catalog_search(request.args.get("q", "")))
     if admin:
         status = filter_value("status", {"active", "inactive"})
         if status:

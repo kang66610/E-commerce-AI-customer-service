@@ -7,6 +7,7 @@ from flask.cli import with_appcontext
 from sqlalchemy import select, text
 from werkzeug.security import generate_password_hash
 
+from .catalog_3c import catalog_rows
 from .db import get_db
 from .models import Article, ArticleVersion, Order, OrderItem, Product, Shipment, User
 
@@ -18,45 +19,6 @@ ACCOUNTS = (
     ("staff2", "客服 · 许然", "staff"),
     ("admin", "店铺管理员", "admin"),
 )
-CATALOG = (
-    ("潮汐无线机械键盘", "键盘", 29900, {"颜色": "深灰", "连接": "无线", "轴体": "机械"}),
-    ("云朵降噪耳机", "耳机", 38900, {"颜色": "白色", "连接": "蓝牙", "降噪": "主动降噪"}),
-    ("方舟智能手表", "手表", 44900, {"颜色": "黑色", "表带": "硅胶", "表盘": "46mm"}),
-    ("栖木桌面充电座", "配件", 12900, {"颜色": "原木色", "接口": "USB-C"}),
-    ("晴川便携音箱", "音箱", 23900, {"颜色": "灰色", "连接": "蓝牙", "防水": "IPX7"}),
-    ("留白经典手表", "手表", 19900, {"颜色": "银色", "表带": "金属", "表盘": "40mm"}),
-)
-GEN_STYLES = ("轻风", "远山", "晨雾", "星河", "墨白", "云杉", "青岚", "拾光", "微澜", "北辰")
-GEN_SPECS = (
-    ("手表", 60, 19900, 99900, {"颜色": ("黑色", "白色", "银色", "灰色", "蓝色", "金色"),
-                             "表带": ("硅胶", "金属", "皮革", "尼龙"),
-                             "表盘": ("40mm", "42mm", "44mm", "46mm")}),
-    ("耳机", 60, 9900, 79900, {"颜色": ("黑色", "白色", "银色", "灰色"),
-                            "连接": ("蓝牙", "无线", "有线"), "降噪": ("主动降噪",)}),
-    ("键盘", 60, 15900, 69900, {"颜色": ("黑色", "白色", "深灰", "灰色"),
-                             "连接": ("无线", "有线", "蓝牙"), "轴体": ("机械", "静音", "薄膜")}),
-    ("音箱", 60, 8900, 49900, {"颜色": ("黑色", "白色", "灰色", "蓝色"),
-                            "连接": ("蓝牙", "无线"), "防水": ("IPX7",)}),
-    ("配件", 60, 3900, 19900, {"颜色": ("黑色", "白色", "原木色", "灰色"), "接口": ("USB-C",)}),
-)
-
-
-def generated_catalog():
-    rng = random.Random(20261211)
-    rows = []
-    index = 0
-    for category, count, low, high, pools in GEN_SPECS:
-        for _ in range(count):
-            index += 1
-            attributes = {key: rng.choice(values) for key, values in pools.items()}
-            rows.append({
-                "sku": f"QJ-{1000 + index}", "name": f"千姬{rng.choice(GEN_STYLES)}{category} {index}",
-                "category": category, "price_cents": rng.randrange(low // 100, high // 100 + 1) * 100,
-                "stock_qty": 0 if rng.random() < 0.06 else rng.randrange(3, 96),
-                "status": "inactive" if rng.random() < 0.08 else "active", "attributes_json": attributes,
-            })
-    return rows
-
 KNOWLEDGE = (
     ("return-policy", "return", "签收后如何申请退货？",
      "签收后 7 天内可在订单页查询退货资格。申请时请准备订单号，并保留商品、配件及包装。",
@@ -131,26 +93,15 @@ def seed_demo():
             users[name] = user
 
         products = []
-        for position, (name, category, base_price, attributes) in enumerate(CATALOG, start=1):
-            sku = f"QJ-{position:03d}"
-            price = base_price + rng.randrange(-20, 21) * 100
-            stock = rng.randrange(12, 96)
-            product = db.scalar(select(Product).where(Product.sku == sku))
-            if product is None:
-                product = Product(sku=sku, name=name, category=category, brand="千姬",
-                                  price_cents=price, stock_qty=stock, attributes_json=attributes,
-                                  status="inactive" if position == len(CATALOG) else "active")
-                db.add(product)
-            elif not product.attributes_json:
-                product.attributes_json = attributes
-            products.append(product)
-        for entry in generated_catalog():
+        for entry in catalog_rows():
             product = db.scalar(select(Product).where(Product.sku == entry["sku"]))
             if product is None:
-                product = Product(brand="千姬", **entry)
+                product = Product(**entry)
                 db.add(product)
             elif not product.attributes_json:
                 product.attributes_json = entry["attributes_json"]
+            if not product.description:
+                product.description = entry["description"]
             products.append(product)
         db.flush()
         available = [product for product in products if product.status == "active"]
@@ -163,7 +114,7 @@ def seed_demo():
         )
         for position, (customer, order_status, shipment_status) in enumerate(scenarios, start=1):
             order_no = f"ORD{position:03d}"
-            selected = rng.sample(available, k=rng.randint(1, 2))
+            selected = rng.sample(available, k=2 if order_no == "ORD003" else rng.randint(1, 2))
             placed_at = now - timedelta(days=position + 1, hours=rng.randint(1, 18))
             event_at = now - timedelta(hours=rng.randint(2, 24))
             location = rng.choice(("广州转运中心", "佛山配送站", "深圳分拣中心"))

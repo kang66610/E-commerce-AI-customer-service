@@ -1,0 +1,36 @@
+Local 3C demonstration photos. DummyJSON and Wikimedia Commons sources.
+Brand names in photos belong to their owners. No commercial rights implied.
+keyboard-1.webp https://commons.wikimedia.org/wiki/Special:FilePath/Beautiful_Mechanical_Keyboard.jpg?width=900
+keyboard-2.webp https://commons.wikimedia.org/wiki/Special:FilePath/Keychron_K4_mechanical_keyboard.jpg?width=900
+keyboard-3.webp https://commons.wikimedia.org/wiki/Special:FilePath/Happy_Hacking_Keyboard_(1st_Generation).jpg?width=900
+keyboard-5.webp https://commons.wikimedia.org/wiki/Special:FilePath/Mars_Gaming_MK6_gaming_keyboard_(49426225481).jpg?width=900
+keyboard-6.webp https://commons.wikimedia.org/wiki/Special:FilePath/Portable_keyboard.jpg?width=900
+headphones-1.webp https://cdn.dummyjson.com/product-images/mobile-accessories/apple-airpods/1.webp
+headphones-2.webp https://cdn.dummyjson.com/product-images/mobile-accessories/apple-airpods-max-silver/1.webp
+headphones-3.webp https://cdn.dummyjson.com/product-images/mobile-accessories/beats-flex-wireless-earphones/1.webp
+headphones-4.webp https://commons.wikimedia.org/wiki/Special:FilePath/Sony-WH-1000XM3-kabellose-Bluetooth-Noise-Cancelling-Kopfhoerer.3.jpg?width=900
+headphones-5.webp https://commons.wikimedia.org/wiki/Special:FilePath/Sennheiser_RS_175_wireless_headphone_%2B_station_2,44_ghz.jpg?width=900
+headphones-6.webp https://commons.wikimedia.org/wiki/Special:FilePath/Nothing_ear_(1)_earphones_(black).jpg?width=900
+watch-1.webp https://cdn.dummyjson.com/product-images/mobile-accessories/apple-watch-series-4-gold/1.webp
+watch-2.webp https://cdn.dummyjson.com/product-images/mens-watches/brown-leather-belt-watch/1.webp
+watch-3.webp https://cdn.dummyjson.com/product-images/womens-watches/watch-gold-for-women/1.webp
+watch-4.webp https://cdn.dummyjson.com/product-images/womens-watches/women's-wrist-watch/1.webp
+watch-5.webp https://commons.wikimedia.org/wiki/Special:FilePath/Samsung_Galaxy_Watch_6_Classic_01.jpg?width=900
+watch-6.webp https://commons.wikimedia.org/wiki/Special:FilePath/Garmin_Instinct_2s.jpg?width=900
+speaker-1.webp https://cdn.dummyjson.com/product-images/mobile-accessories/amazon-echo-plus/1.webp
+speaker-2.webp https://cdn.dummyjson.com/product-images/mobile-accessories/apple-homepod-mini-cosmic-grey/1.webp
+speaker-3.webp https://commons.wikimedia.org/wiki/Special:FilePath/Beats_By_Dr._Dre_Pill_Portable_Bluetooth_Speaker_Black_N2.jpg?width=900
+speaker-4.webp https://commons.wikimedia.org/wiki/Special:FilePath/JBL_CHARGE3_%E3%81%A8%E3%81%84%E3%81%86_Portable_Bluetooth_Speaker_%E3%80%81%E7%96%B2%E3%82%8C%E3%81%AA%E3%81%84%E9%9F%B3%E3%81%A7%E3%81%99%E3%81%AD%E3%80%82%E8%BB%8A%E8%BC%89%E3%81%99%E3%82%8B%E3%82%88%EF%BC%81_(28494681635).jpg?width=900
+accessory-1.webp https://cdn.dummyjson.com/product-images/mobile-accessories/apple-iphone-charger/1.webp
+accessory-2.webp https://cdn.dummyjson.com/product-images/mobile-accessories/apple-airpower-wireless-charger/1.webp
+accessory-3.webp https://cdn.dummyjson.com/product-images/mobile-accessories/apple-magsafe-battery-pack/1.webp
+accessory-4.webp https://cdn.dummyjson.com/product-images/mobile-accessories/monopod/1.webp
+accessory-5.webp https://cdn.dummyjson.com/product-images/mobile-accessories/selfie-stick-monopod/1.webp
+accessory-6.webp https://commons.wikimedia.org/wiki/Special:FilePath/Multi-USB_and_charger.jpg?width=900
+accessory-7.webp https://commons.wikimedia.org/wiki/Special:FilePath/Wireless_Charger_white_front.jpg?width=900
+qj-001.webp https://commons.wikimedia.org/wiki/File:Keychron_K8_Non-Backlight_Wireless_Mechanical_Keyboard_-_52766711146_(cropped).jpg
+qj-002.webp https://cdn.dummyjson.com/product-images/mobile-accessories/apple-airpods-max-silver/1.webp
+qj-003.webp https://commons.wikimedia.org/wiki/File:Samsung_Galaxy_Watch_Black.jpg
+qj-004.webp https://cdn.dummyjson.com/product-images/mobile-accessories/apple-airpower-wireless-charger/1.webp
+qj-005.webp https://commons.wikimedia.org/wiki/File:Bose_Soundlink_Mini.jpg
+qj-006.webp https://commons.wikimedia.org/wiki/File:Wikipedia-Tissot-PR516-Visodate-Silber.jpg

@@ -59,7 +59,7 @@ watch(() => route.params.sku, async (sku, _previous, onCleanup) => {
         </div>
 
         <p>{{ product.description }}</p>
-        <small class="muted">商品图为演示示意图，具体款式以规格为准。</small>
+        <small class="muted">商品图为演示素材，具体款式以规格为准。</small>
         <p v-if="product.sold_units != null" class="muted">已售 {{ product.sold_units }} 件 · 按已发货及已送达件数统计，含模拟订单</p>
         <dl v-if="Object.keys(product.attributes).length" class="product-attributes">
           <template v-for="(value, key) in product.attributes" :key="key">

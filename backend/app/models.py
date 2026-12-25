@@ -83,6 +83,7 @@ class Product(Record, Base):
     name: Mapped[str] = mapped_column(String(150))
     category: Mapped[str] = mapped_column(String(64))
     brand: Mapped[str | None] = mapped_column(String(80))
+    description: Mapped[str] = mapped_column(String(500), default="", server_default="")
     attributes_json: Mapped[dict] = mapped_column(JSON, default=dict)
     price_cents: Mapped[int]
     stock_qty: Mapped[int]
